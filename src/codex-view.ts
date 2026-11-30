@@ -1882,9 +1882,8 @@ export class StorygridCodexView extends ItemView {
 
 	/** Measures a line of text in Plotverk's sans or the book serif, for fitting column widths. */
 	private textMeasurer(): (text: string, weight: number, size: number, face: 'sans' | 'serif') => number {
-		const doc = this.containerEl.doc;
-		const ctx = doc.createElement('canvas').getContext('2d');
-		const style = this.containerEl.win.getComputedStyle(doc.body);
+		const ctx = createEl('canvas').getContext('2d');
+		const style = this.containerEl.win.getComputedStyle(this.containerEl.doc.body);
 		const sans = style.getPropertyValue('--pv-font').trim() || 'sans-serif';
 		const serif = style.getPropertyValue('--pv-serif').trim() || 'serif';
 		return (text, weight, size, face) => {
