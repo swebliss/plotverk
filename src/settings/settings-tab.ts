@@ -10,11 +10,13 @@ import { MODULES, writersPanelTabDefault, type WritersPanelTab } from '../module
 import { findProjects } from '../entities/entity-manager';
 import { imagesFolderNameProblem, renameImagesFolders } from '../entities/sheet-images';
 import { t } from '../i18n';
+import { createLockup } from '../ui/brand-mark';
 import { PUBLIC_BUILD } from '../build-flags';
 import { TemplateBuilderModal } from '../modals/template-builder-modal';
 import { ConfirmModal } from '../modals/prompt-modal';
 import { mountRelTypeWizard, renderLineStylePicker } from '../ui/rel-type-wizard';
 import { debounce } from '../utils/debounce';
+import { isBuiltInPalette, renamePalette, deletePalette } from '../utils/palettes';
 
 type SettingsSection = 'general' | 'plot-grid' | 'world-codex' | 'writing' | 'views' | 'pro';
 
@@ -67,6 +69,14 @@ export class StorygridSettingsTab extends PluginSettingTab {
 		const { containerEl } = this;
 		containerEl.empty();
 		containerEl.addClass('sg-settings');
+
+		// ── Top line — leaf mark + drawn name, version on the right ───────────
+		const brand = containerEl.createDiv({ cls: 'sg-settings-brand' });
+		createLockup(brand, 'sg-settings-lockup');
+		brand.createSpan({
+			cls: 'sg-settings-version',
+			text: t('settings.brand.version', { version: this.plugin.manifest.version }),
+		});
 
 		// ── Section nav — slim segmented control ──────────────────────────────
 		const nav = containerEl.createDiv({ cls: 'sg-settings-nav' });
@@ -655,9 +665,12 @@ export class StorygridSettingsTab extends PluginSettingTab {
 			paletteOptions[p.id] = p.name;
 		});
 
+		// Kept so renaming a palette below can update its entry here without redrawing the page.
+		let paletteSelect: HTMLSelectElement | null = null;
 		new Setting(palSec)
 			.setName(t('settings.plotGrid.activePalette.name'))
-			.addDropdown((dd) =>
+			.addDropdown((dd) => {
+				paletteSelect = dd.selectEl;
 				dd
 					.addOptions(paletteOptions)
 					.setValue(this.plugin.settings.activeColorPaletteId)
@@ -665,8 +678,8 @@ export class StorygridSettingsTab extends PluginSettingTab {
 						this.plugin.settings.activeColorPaletteId = value;
 						await this.plugin.saveSettings();
 						this.display();
-					})
-			);
+					});
+			});
 
 		const activePalette = this.plugin.settings.colorPalettes.find(
 			(p) => p.id === this.plugin.settings.activeColorPaletteId
@@ -683,6 +696,64 @@ export class StorygridSettingsTab extends PluginSettingTab {
 				swatch.title = GRADIENT_NAMES[color] || color;
 			});
 		}
+
+		// The writer's own palettes (saved from the color picker): rename or delete here.
+		// Built-in palettes get no row.
+		new Setting(palSec).setName(t('settings.plotGrid.yourPalettes.title')).setHeading();
+		const ownPalettes = this.plugin.settings.colorPalettes.filter((p) => !isBuiltInPalette(p.id));
+		if (ownPalettes.length === 0) {
+			palSec.createEl('p', { text: t('settings.plotGrid.yourPalettes.empty'), cls: 'sg-settings-desc' });
+		}
+		ownPalettes.forEach((pal) => {
+			const row = new Setting(palSec);
+			const strip = row.infoEl.createDiv({ cls: 'sg-swatch-row' });
+			pal.colors.forEach((color) => {
+				const swatch = strip.createDiv({ cls: 'sg-swatch-preview' });
+				if (color.includes('gradient(')) {
+					swatch.style.backgroundImage = color;
+				} else {
+					swatch.style.backgroundColor = color;
+				}
+				swatch.title = GRADIENT_NAMES[color] || color;
+			});
+			row.addText((txt) => {
+				txt.setValue(pal.name);
+				txt.inputEl.setAttribute('aria-label', t('settings.plotGrid.yourPalettes.nameLabel'));
+				txt.onChange((v) => {
+					this.plugin.settings.colorPalettes = renamePalette(this.plugin.settings.colorPalettes, pal.id, v);
+					const stored = this.plugin.settings.colorPalettes.find((p) => p.id === pal.id);
+					if (!stored) return;
+					const option = Array.from(paletteSelect?.options ?? []).find((o) => o.value === pal.id);
+					if (option) option.text = stored.name;
+					this.debouncedSaveSettings();
+				});
+				// Leaving the box empty puts the stored name back.
+				txt.inputEl.addEventListener('blur', () => {
+					if (txt.getValue().trim()) return;
+					const stored = this.plugin.settings.colorPalettes.find((p) => p.id === pal.id);
+					if (stored) txt.setValue(stored.name);
+				});
+			});
+			row.addExtraButton((btn) => btn
+				.setIcon('trash')
+				.setTooltip(t('settings.plotGrid.yourPalettes.deleteTooltip'))
+				.onClick(() => {
+					const name = this.plugin.settings.colorPalettes.find((p) => p.id === pal.id)?.name ?? pal.name;
+					// Ask first: colors already used stay, but the saved palette cannot be brought back.
+					new ConfirmModal(this.app, t('settings.plotGrid.yourPalettes.confirmDelete', { name }), t('common.delete'), () => {
+						runSafely((async () => {
+							const next = deletePalette({
+								colorPalettes: this.plugin.settings.colorPalettes,
+								activeColorPaletteId: this.plugin.settings.activeColorPaletteId,
+							}, pal.id);
+							this.plugin.settings.colorPalettes = next.colorPalettes;
+							this.plugin.settings.activeColorPaletteId = next.activeColorPaletteId;
+							await this.plugin.saveSettings();
+							this.display();
+						})());
+					}).open();
+				}));
+		});
 
 		const gridTplSec = this.section(parent, t('settings.plotGrid.customTemplates.title'),
 			t('settings.plotGrid.customTemplates.desc'));

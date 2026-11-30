@@ -233,6 +233,12 @@ export class StoryTreeController {
 		this.setFocusPanelOpen(false);
 	};
 
+	/**
+	 * Where "Add a character" goes when the Social Maps top bar holds it (computer
+	 * and tablet); null = in the tree's own tool row, as before.
+	 */
+	actionSlot: HTMLElement | null = null;
+
 	mount(): void {
 		this.mounted = true;
 		this.escapeDoc?.removeEventListener('keydown', this.escapeHandler);
@@ -245,6 +251,7 @@ export class StoryTreeController {
 
 	unmount(): void {
 		this.mounted = false;
+		this.actionSlot?.empty();
 		this.escapeDoc?.removeEventListener('keydown', this.escapeHandler);
 		this.escapeDoc = null;
 		// Invalidate any rebuild() still awaiting its load — without this, a
@@ -436,6 +443,7 @@ export class StoryTreeController {
 
 	private renderEmpty(msg: string): void {
 		this.host.empty();
+		this.actionSlot?.empty();
 		this.host.createDiv({ cls: 'sg-st-empty' }).createEl('p', { text: msg });
 	}
 
@@ -596,6 +604,7 @@ export class StoryTreeController {
 		this.defsEl = null;
 		this.blockGroup = null;
 		this.addCharacterBtn = null;
+		this.actionSlot?.empty();
 		this.focusPanelEl = null;
 		this.focusPanelBtnEl = null;
 
@@ -786,7 +795,7 @@ export class StoryTreeController {
 		familyBtn.addEventListener('click', () => this.setMode('family'));
 		factionBtn.addEventListener('click', () => this.setMode('faction'));
 
-		if (withAddCharacter) this.renderAddCharacterButton(bar, 'sg-st-toolbar-add');
+		if (withAddCharacter) this.renderAddCharacterButton(this.actionSlot ?? bar, 'sg-st-toolbar-add');
 
 		const zoomWrap = bar.createDiv({ cls: 'sg-st-zoom' });
 		const zoomOut = zoomWrap.createEl('button', { cls: 'sg-st-zoom-btn', title: 'Zoom out', attr: { 'aria-label': 'Zoom out' } });

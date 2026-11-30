@@ -1026,7 +1026,7 @@ export class StorygridOutlineView extends ItemView {
 			const card = ctx.cardByDoc.get(doc.path);
 			if (card) {
 				const dot = item.createSpan({ cls: 'sg-outline-scene-dot' });
-				dot.style.background = this.plugin.settings.statusColors[card.status] ?? 'var(--sg-status-dot)';
+				dot.setCssProps({ '--sg-status-c': this.plugin.settings.statusColors[card.status] ?? 'var(--sg-status-dot)' });
 				dot.setAttribute('aria-label', card.status);
 			}
 			item.createSpan({ cls: 'sg-outline-scene-title', text: doc.basename });

@@ -12,6 +12,11 @@ import {
 	iconForCustomLabel,
 	GroupedSection,
 	fieldCatalogForKind,
+	builtInLabelOf,
+	isRelationshipField,
+	renameField,
+	connectableBuiltIns,
+	connectToBuiltIn,
 } from '../entities/entity-kinds';
 import { setPhosphorIcon } from '../utils/icons';
 import { addAlias, AliasProblem } from '../entities/alias-list';
@@ -21,7 +26,7 @@ import { freeFieldLabel, makeFieldLabelsUnique } from '../entities/field-labels'
 import { adoptImagesIntoSheetFolder, resolveImageField, saveImageForSheet, SheetImageTarget, targetForSheet } from '../entities/sheet-images';
 import { entityFolderPath, localizedDefaultName } from '../entities/entity-manager';
 import { hasUnsavedSheetWork, sheetFormState } from '../entities/sheet-close-guard';
-import { TextPromptModal, ConfirmModal } from './prompt-modal';
+import { TextPromptModal, ConfirmModal, ChoicePromptModal } from './prompt-modal';
 import { EntityPickerModal } from './entity-picker-modal';
 import {
 	RelationChoice,
@@ -511,6 +516,7 @@ export class EntitySheetForm {
 						name: tplName,
 						fields: this.fields.map((f) => ({
 							label: f.label, type: f.type, prompt: f.prompt, config: f.config, category: f.category,
+							...(f.builtIn ? { builtIn: f.builtIn } : {}),
 						})),
 						categories: categories.length > 0 ? categories.map((title) => ({ title })) : undefined,
 					});
@@ -543,7 +549,7 @@ export class EntitySheetForm {
 		const fields = this.fields.map((f) => ({ ...f }));
 		makeFieldLabelsUnique(fields);
 		if (!this.name.trim()) {
-			const nameField = this.fields.find((f) => ['Full Name', 'Name', 'Title', 'Topic'].includes(f.label));
+			const nameField = this.fields.find((f) => NAME_LABELS.includes(builtInLabelOf(f)));
 			this.name = nameField?.value.trim() || defaultName;
 		}
 		const after = relationLinesOf(this.fields);
@@ -798,10 +804,11 @@ export class EntitySheetForm {
 				id: generateId(),
 				label: f.label,
 				type: f.type,
-				value: i === 0 && NAME_LABELS.includes(f.label) ? this.name : defaultValueForType(f.type, f.config),
+				value: i === 0 && NAME_LABELS.includes(builtInLabelOf(f)) ? this.name : defaultValueForType(f.type, f.config),
 				prompt: f.prompt,
 				config: f.config,
 				category: f.category,
+				...(f.builtIn ? { builtIn: f.builtIn } : {}),
 			}));
 		}
 		return instantiateFields(spec.defaultFields, this.name);
@@ -834,7 +841,7 @@ export class EntitySheetForm {
 			if (untouched && this.startFieldIds.has(f.id)) continue;
 			if (this.startFieldIds.has(f.id)) carriedStartIds.push(f.id);
 			// The template's name field only echoes the name box; a clean slate has none.
-			if (NAME_LABELS.includes(f.label) && f.value === this.name) continue;
+			if (NAME_LABELS.includes(builtInLabelOf(f)) && f.value === this.name) continue;
 			const slot = next.findIndex((n) => n.label === f.label && nextIds.has(n.id) && asStarted(n));
 			if (slot >= 0) next[slot] = f;
 			else next.push(f);
@@ -889,7 +896,7 @@ export class EntitySheetForm {
 			this.name = nameInput.value;
 			if (bandTitle) bandTitle.textContent = this.name || `New ${this.look().singular}`;
 			// Mirror into the first name-like field so the sheet stays consistent
-			const nameField = this.fields.find((f) => ['Full Name', 'Name', 'Title', 'Topic'].includes(f.label));
+			const nameField = this.fields.find((f) => NAME_LABELS.includes(builtInLabelOf(f)));
 			if (nameField) {
 				nameField.value = this.name;
 				this.updateProgress();
@@ -1011,6 +1018,7 @@ export class EntitySheetForm {
 						prompt: f.prompt,
 						config: f.config,
 						category: f.category,
+						...(f.builtIn ? { builtIn: f.builtIn } : {}),
 					}));
 					this.rerender();
 				};
@@ -1340,7 +1348,7 @@ export class EntitySheetForm {
 			bodyEl.addEventListener('dragenter', (e: DragEvent) => e.preventDefault());
 
 			section.fields.forEach((field, i) => {
-				this.renderFieldRow(bodyEl, field, !knownLabels.has(field.label), section.fields, i);
+				this.renderFieldRow(bodyEl, field, !knownLabels.has(builtInLabelOf(field)), section.fields, i);
 			});
 		});
 
@@ -1353,7 +1361,8 @@ export class EntitySheetForm {
 				// The sections actually on the sheet, so step 1 offers what the
 				// user can see in front of them rather than saved templates.
 				sections: sections.map((s) => s.title),
-				catalog: fieldCatalogForKind(this.kind, this.fields.map((f) => f.label)),
+				// A renamed built-in field is still that field: it is not offered again.
+				catalog: fieldCatalogForKind(this.kind, this.fields.flatMap((f) => [f.label, builtInLabelOf(f)])),
 				onSubmit: (result) => {
 					const id = generateId();
 					this.fields.push({
@@ -1413,7 +1422,7 @@ export class EntitySheetForm {
 		const longForm = new Set(['textarea', 'list', 'table', 'image', 'matrix']);
 		const nameMirrors = new Set(['Full Name', 'Name', 'Title', 'Topic']);
 		return this.fields.filter(
-			(f) => inFirst.has(f.label) && !longForm.has(f.type) && !nameMirrors.has(f.label)
+			(f) => inFirst.has(builtInLabelOf(f)) && !longForm.has(f.type) && !nameMirrors.has(builtInLabelOf(f))
 		);
 	}
 
@@ -1432,7 +1441,7 @@ export class EntitySheetForm {
 		// A clean slate is the writer's own page; "+ Add field" is their way in.
 		if (suggested.length === 0 || this.startMode === 'clean') return;
 
-		const existing = new Set(this.fields.map((f) => f.label.toLowerCase()));
+		const existing = new Set(this.fields.flatMap((f) => [f.label, builtInLabelOf(f)]).map((l) => l.toLowerCase()));
 		const available = suggested.filter((s) => !existing.has(s.label.toLowerCase()));
 		if (available.length === 0) return;
 
@@ -1520,7 +1529,7 @@ export class EntitySheetForm {
 					border: '1px dashed var(--interactive-accent)',
 					borderRadius: '6px',
 					color: 'var(--text-normal)',
-					fontSize: '12px', fontWeight: '600',
+					fontSize: '13px', fontWeight: '600',
 					pointerEvents: 'none', boxSizing: 'border-box',
 				});
 				row.doc.body.appendChild(ghost);
@@ -1553,7 +1562,7 @@ export class EntitySheetForm {
 			labelInput.addEventListener('input', fitLabel);
 			labelInput.addEventListener('change', () => {
 				// Two fields with one name would write into the same section.
-				field.label = freeFieldLabel(labelInput.value, this.fields, field);
+				renameField(this.kind, field, freeFieldLabel(labelInput.value, this.fields, field), this.fields);
 				labelInput.value = field.label;
 				fitLabel();
 			});
@@ -1561,7 +1570,7 @@ export class EntitySheetForm {
 			labelRow.createSpan({ cls: 'sg-sheet-field-label', text: field.label });
 		}
 
-		const prompt = getFieldPrompt(this.kind, field.label) || field.prompt || '';
+		const prompt = getFieldPrompt(this.kind, builtInLabelOf(field)) || field.prompt || '';
 		if (prompt) renderHoverHelp(labelRow, prompt);
 
 		const more = labelRow.createEl('button', { cls: 'sg-sheet-field-more', attr: { type: 'button' } });
@@ -1597,7 +1606,7 @@ export class EntitySheetForm {
 		}
 
 		// Quick relationship adder for any textarea field whose label contains "relationship"
-		if (field.type === 'textarea' && result.textareaEl && /relationship/i.test(field.label)) {
+		if (field.type === 'textarea' && result.textareaEl && isRelationshipField(field)) {
 			const ta = result.textareaEl;
 			const relAdd = row.createDiv({ cls: 'sg-sheet-rel-add' });
 			const sentenceEl = relAdd.createDiv({ cls: 'sg-sheet-rel-add-sentence' });
@@ -1910,7 +1919,7 @@ export class EntitySheetForm {
 			new TextPromptModal(this.app, 'Field name', field.label, (name) => {
 				const trimmed = name.trim();
 				if (!trimmed) return;
-				field.label = freeFieldLabel(trimmed, this.fields, field);
+				renameField(this.kind, field, freeFieldLabel(trimmed, this.fields, field), this.fields);
 				this.rerender();
 			}).open();
 		}));
@@ -1921,6 +1930,27 @@ export class EntitySheetForm {
 				this.rerender();
 			}).open();
 		}));
+
+		// A field of the writer's own that stands in for a built-in one (renamed
+		// before renamed fields kept their link): connect it, so it takes that
+		// field's place and an empty copy of the built-in field goes.
+		const connectable = connectableBuiltIns(this.kind, field, this.fields);
+		if (connectable.length > 0) {
+			menu.addItem((item) => item.setTitle('Connect to a built-in field…').setIcon('link').onClick(() => {
+				new ChoicePromptModal(
+					this.app,
+					'Connect to a built-in field',
+					`“${field.label}” keeps its name and text, and moves to the place of the field you pick. An empty copy of that field on this sheet is removed.`,
+					connectable,
+					(builtIn) => {
+						// Checked again: the sheet may have changed while the window was open.
+						if (!connectableBuiltIns(this.kind, field, this.fields).includes(builtIn)) return;
+						this.fields = connectToBuiltIn(this.kind, field, builtIn, this.fields);
+						this.rerender();
+					},
+				).open();
+			}));
+		}
 
 		menu.addSeparator();
 
@@ -1943,6 +1973,7 @@ export class EntitySheetForm {
 				...field,
 				id: generateId(),
 				label: freeFieldLabel(`${field.label} copy`, this.fields),
+				builtIn: undefined,
 				config: field.config ? { ...field.config } : undefined,
 			});
 			this.rerender();
@@ -1960,6 +1991,7 @@ export class EntitySheetForm {
 				this.fields.splice(idx + 1, 0, {
 					...pasted,
 					label: pasted.type === 'image' ? pasted.label : freeFieldLabel(pasted.label, this.fields),
+					builtIn: undefined,
 					id: generateId(),
 					category: field.category,
 					config: pasted.config ? { ...pasted.config } : undefined,
@@ -2052,6 +2084,7 @@ export class EntitySheetForm {
 						this.fields.push({
 							...f,
 							label: f.type === 'image' ? f.label : freeFieldLabel(f.label, this.fields),
+							builtIn: undefined,
 							id: generateId(),
 							category: isCustomGroup ? section.title : f.category,
 							config: f.config ? { ...f.config } : undefined,

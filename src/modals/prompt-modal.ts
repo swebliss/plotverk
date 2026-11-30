@@ -56,6 +56,49 @@ export class TextPromptModal extends Modal {
 	}
 }
 
+/**
+ * The same small window as TextPromptModal, with a dropdown instead of a text
+ * box: pick one of a few names, then OK.
+ */
+export class ChoicePromptModal extends Modal {
+	constructor(
+		app: App,
+		private title: string,
+		private message: string,
+		private choices: string[],
+		private onSubmit: (choice: string) => void,
+	) {
+		super(app);
+	}
+
+	onOpen(): void {
+		this.modalEl.addClass('storygrid-modal');
+		const { contentEl } = this;
+		contentEl.addClass('sg-prompt-modal');
+		contentEl.createEl('h3', { text: this.title });
+		if (this.message) contentEl.createEl('p', { text: this.message });
+
+		const select = contentEl.createEl('select', { cls: 'sg-modal-input', attr: { 'aria-label': this.title } });
+		for (const choice of this.choices) select.createEl('option', { text: choice, value: choice });
+
+		const actions = contentEl.createDiv({ cls: 'sg-modal-actions' });
+		const okBtn = actions.createEl('button', { cls: 'sg-modal-btn sg-modal-btn-primary', text: t('common.ok') });
+		const cancelBtn = actions.createEl('button', { cls: 'sg-modal-btn', text: t('common.cancel') });
+
+		okBtn.addEventListener('click', () => {
+			const choice = select.value;
+			this.close();
+			if (choice) this.onSubmit(choice);
+		});
+		cancelBtn.addEventListener('click', () => this.close());
+		select.focus();
+	}
+
+	onClose(): void {
+		this.contentEl.empty();
+	}
+}
+
 export class ConfirmModal extends Modal {
 	private message: string;
 	private confirmLabel: string;

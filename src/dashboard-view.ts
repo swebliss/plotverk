@@ -4,6 +4,7 @@ import { ItemView, WorkspaceLeaf, Platform, ViewStateResult, TAbstractFile, TFil
 import type StorygridPlugin from './main';
 import { onSettingsChanged, runCommandById } from './utils/obsidian-internals';
 import { setPhosphorIcon } from './utils/icons';
+import { renderScreenTitle } from './ui/top-bar';
 import { t } from './i18n';
 import { TaskListController } from './ui/task-list';
 import type { ModuleId } from './modules';
@@ -321,11 +322,21 @@ export class StorygridDashboardView extends ItemView {
 		const now = new Date();
 
 		// ── Header ───────────────────────────────────────────────────────────────
-		const header = el.createDiv({ cls: 'sg-dash-header' });
+		// Computer/tablet: the white band of the top bar family — "Overview" with its
+		// small arrow (opens the screen menu) above the book's name, "Edit layout" in
+		// words on the right, no shortcut icons. Phones keep their own header.
+		const phone = Platform.isPhone;
+		// The grid the writer worked in last, for "Plot Grid" in the screen menu / shortcut row.
+		const recentGrid = [...project.gridFiles].sort((a, b) => b.stat.mtime - a.stat.mtime)[0];
+		const header = el.createDiv({ cls: 'sg-dash-header' + (phone ? '' : ' sg-dash-header--bar') });
 		const titleWrap = header.createDiv({ cls: 'sg-dash-title' });
-		const eyebrow = titleWrap.createDiv({ cls: 'sg-dash-eyebrow' });
-		setPhosphorIcon(eyebrow.createSpan({ cls: 'sg-dash-title-icon' }), 'chart-bar', '◆');
-		eyebrow.createSpan({ text: t('dashboard.tabTitle') });
+		if (phone) {
+			const eyebrow = titleWrap.createDiv({ cls: 'sg-dash-eyebrow' });
+			setPhosphorIcon(eyebrow.createSpan({ cls: 'sg-dash-title-icon' }), 'chart-bar', '◆');
+			eyebrow.createSpan({ text: t('dashboard.tabTitle') });
+		} else {
+			renderScreenTitle(titleWrap, this.plugin, 'dashboard', { projectRoot: project.rootPath, gridFile: recentGrid });
+		}
 		titleWrap.createDiv({ cls: 'sg-dash-project-name', text: project.name });
 
 		const controls = header.createDiv({ cls: 'sg-dash-controls' });
@@ -340,11 +351,12 @@ if (projects.length > 1) {
 			select.addEventListener('change', () => void this.showProject(select.value));
 		}
 
-		// Standard quick-launch row — identical to the one in the Codex and Writers
-		// Panel headers; per-link visibility + placement come from Settings → Quick-links.
-		const recentGrid = [...project.gridFiles].sort((a, b) => b.stat.mtime - a.stat.mtime)[0];
-		const quickLaunch = controls.createDiv({ cls: 'sg-quicklaunch-row' });
-		this.plugin.renderQuickLaunchRow(quickLaunch, 'panel', recentGrid);
+		if (phone) {
+			// Phones keep their shortcut icons (the Writing Desk is often folded away there);
+			// per-link visibility + placement come from Settings → Quick-links.
+			const quickLaunch = controls.createDiv({ cls: 'sg-quicklaunch-row' });
+			this.plugin.renderQuickLaunchRow(quickLaunch, 'panel', recentGrid);
+		}
 
 		const editBtn = controls.createEl('button', {
 			cls: 'sg-dash-edit-toggle' + (this.editMode ? ' is-active' : ''),
@@ -355,6 +367,10 @@ if (projects.length > 1) {
 			this.editMode ? 'check' : 'gear',
 			this.editMode ? '✓' : '⚙',
 		);
+		if (!phone) {
+			editBtn.addClass('sg-dash-edit-toggle--words');
+			editBtn.createSpan({ text: this.editMode ? t('dashboard.controls.editDone') : t('dashboard.controls.editLayout') });
+		}
 		editBtn.addEventListener('click', () => { this.editMode = !this.editMode; void this.render(); });
 
 		this._editToggleEl = editBtn;
@@ -578,7 +594,7 @@ if (projects.length > 1) {
 					border: '1px dashed var(--interactive-accent)',
 					borderRadius: '6px',
 					color: 'var(--text-normal)',
-					fontSize: '12px', fontWeight: '650',
+					fontSize: '13px', fontWeight: '600',
 					pointerEvents: 'none', boxSizing: 'border-box',
 				});
 				const ghostDoc = this.contentEl.doc;
@@ -1719,7 +1735,7 @@ if (projects.length > 1) {
 			if (counts[status] === 0) continue;
 			const seg = track.createDiv({ cls: 'sg-dash-status-seg' });
 			seg.style.flexGrow = String(counts[status]);
-			seg.style.background = colors[status] ?? 'var(--sg-status-dot)';
+			seg.setCssProps({ '--sg-status-c': colors[status] ?? 'var(--sg-status-dot)' });
 			seg.setAttr('aria-label', t('dashboard.statuses.trackAria', { label: t(STATUS_LABEL_KEYS[status]), count: counts[status] }));
 		}
 
@@ -1727,7 +1743,7 @@ if (projects.length > 1) {
 		for (const status of STATUS_ORDER) {
 			const item = legend.createDiv({ cls: 'sg-dash-status-item' });
 			const dot = item.createSpan({ cls: 'sg-dash-status-dot' });
-			dot.style.background = colors[status] ?? 'var(--sg-status-dot)';
+			dot.setCssProps({ '--sg-status-c': colors[status] ?? 'var(--sg-status-dot)' });
 			this.numberedText(item, 'sg-dash-status-text',
 				t('dashboard.statuses.legendItem', { label: t(STATUS_LABEL_KEYS[status]), count: counts[status] }), String(counts[status]), true);
 		}

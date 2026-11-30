@@ -1,5 +1,5 @@
 import { CharacterField, generateId } from '../grid-data';
-import { FieldConfig, defaultValueForType } from './field-types';
+import { FieldConfig, defaultValueForType, isFieldEmpty } from './field-types';
 import { attributeCategoriesFor } from './attribute-catalog';
 import { NEW_WORLDBUILDING_KINDS, SETUP_SPEC, CODEX_GROUPS, CodexGroupSpec } from './worldbuilding-kinds';
 
@@ -705,6 +705,151 @@ export function instantiateFields(specs: EntityFieldSpec[], name: string, nameLa
 	}));
 }
 
+/** Every label the kind itself defines: template, presets, extra sets and clean slate. */
+export function kindFieldLabels(kind: EntityKind): Set<string> {
+	const spec = getKindSpec(kind);
+	return new Set(
+		[
+			...spec.defaultFields,
+			...(spec.presets ?? []).flatMap((p) => p.fields),
+			...(spec.extraFieldSets ?? []).flat(),
+			...(spec.cleanSlateFields ?? []),
+			...(kind === 'event' ? ERA_SHEET.cleanSlateFields : []),
+		].map((d) => d.label)
+	);
+}
+
+/**
+ * The kind's own field a sheet field stands for: the built-in field it was
+ * renamed from, or else its own label. Everything that finds a built-in field
+ * (its section, the rail, Vitals, its prompt, the Gender the relationship
+ * words follow) asks this, never the label alone — a writer may call "Role"
+ * "Papel" and it is still the Role.
+ */
+export function builtInLabelOf(field: { label: string; builtIn?: string }): string {
+	return field.builtIn ?? field.label;
+}
+
+/** A relationships text field ("Relationships", "Relationship Arc"…), under its own name or the built-in one it was renamed from. */
+export function isRelationshipField(field: { label: string; builtIn?: string }): boolean {
+	return /relationship/i.test(field.label) || /relationship/i.test(builtInLabelOf(field));
+}
+
+/**
+ * Give a field a new name (already made unique by the caller). A built-in
+ * field keeps its link to the field it came from; renamed back to that name,
+ * the link goes again, so the sheet is written exactly as before.
+ *
+ * `fields` is the sheet's whole list: a field only takes a link no other field
+ * already holds (one field per built-in). A new name that is itself one of the
+ * fields the kind puts back on its own (Role renamed "Age" after Age was
+ * removed) makes the field that field, with no link — two fields never claim
+ * one place. A suggested field's name ("Occupation") is just a name: the link
+ * stays, since nothing would ever put that field back.
+ */
+export function renameField(kind: EntityKind, field: CharacterField, label: string, fields: readonly CharacterField[] = []): void {
+	const own = [...kindFieldLabels(kind), ...(getKindSpec(kind).suggestedFields ?? []).map((s) => s.label)];
+	// Capitals aside, the way the sheet matches its headings ("## appearance" is the Appearance).
+	const ownLabel = (l: string) => own.find((o) => o.toLowerCase() === l.trim().toLowerCase());
+	const refilled = refilledLabels(kind, fields);
+	const isRefilled = (l: string) => refilled.some((o) => o.toLowerCase() === l.trim().toLowerCase());
+	const claimed = (l: string) => fields.some((f) => f !== field && builtInLabelOf(f).toLowerCase() === l.toLowerCase());
+	let link = field.builtIn ?? ownLabel(field.label);
+	if (link && !field.builtIn && claimed(link)) link = undefined;
+	field.label = label;
+	const sameName = !!link && link.toLowerCase() === label.trim().toLowerCase();
+	if (link && !sameName && !isRefilled(label)) field.builtIn = link;
+	else delete field.builtIn;
+}
+
+/**
+ * The kind's own fields a reopen puts back by itself for this sheet: the field
+ * set it fits best (the defaults, a preset, an era — chosen the way the reopen
+ * chooses), plus the clean slate's few.
+ */
+function refilledLabels(kind: EntityKind, fields: readonly CharacterField[]): string[] {
+	const spec = getKindSpec(kind);
+	const norm = (l: string) => l.trim().toLowerCase();
+	const have = new Set(fields.map((f) => norm(builtInLabelOf(f))));
+	const score = (set: EntityFieldSpec[]) => set.filter((d) => have.has(norm(d.label))).length;
+	let best = spec.defaultFields;
+	let bestScore = score(best);
+	for (const set of [...(spec.presets ?? []).map((p) => p.fields), ...(spec.extraFieldSets ?? [])]) {
+		const s = score(set);
+		if (s > bestScore) { bestScore = s; best = set; }
+	}
+	return [...best, ...(spec.cleanSlateFields ?? []), ...(kind === 'event' ? ERA_SHEET.cleanSlateFields : [])].map((d) => d.label);
+}
+
+/** Built-in fields that mirror the sheet's name box: never offered to connect to (the name box would type over the field). */
+const NAME_FIELD_LABELS = ['Full Name', 'Name', 'Title', 'Topic'];
+
+/** The kind's own fields a field can stand for, in the kind's order, pictures and name fields aside. */
+function connectableKindSpecs(kind: EntityKind): EntityFieldSpec[] {
+	const spec = getKindSpec(kind);
+	const seen = new Set<string>();
+	return [
+		...spec.defaultFields,
+		...(spec.presets ?? []).flatMap((p) => p.fields),
+		...(spec.extraFieldSets ?? []).flat(),
+		...(spec.suggestedFields ?? []),
+	].filter((d) => {
+		if (d.type === 'image' || NAME_FIELD_LABELS.includes(d.label) || seen.has(d.label)) return false;
+		seen.add(d.label);
+		return true;
+	});
+}
+
+/**
+ * Whether "Connect to a built-in field" belongs on this field: one of the
+ * writer's own (not a built-in, not already linked, not a picture) — such as
+ * a field renamed before renamed fields kept their link.
+ */
+export function canConnectToBuiltIn(kind: EntityKind, field: CharacterField): boolean {
+	if (field.type === 'image' || field.builtIn) return false;
+	const own = [...kindFieldLabels(kind), ...(getKindSpec(kind).suggestedFields ?? []).map((s) => s.label)];
+	return !own.some((o) => o.toLowerCase() === field.label.trim().toLowerCase());
+}
+
+/** Another field already stands for this built-in, and must not be removed: linked, or holding the writer's text. */
+function builtInTaken(label: string, field: CharacterField, fields: readonly CharacterField[]): boolean {
+	return fields.some((f) => f !== field && builtInLabelOf(f).toLowerCase() === label.toLowerCase() &&
+		(!!f.builtIn || !isFieldEmpty(f.type, f.value, f.config)));
+}
+
+/**
+ * The built-in fields this field can be connected to: the kind's own fields
+ * that no other field stands for — or only an empty copy does (the blank
+ * "Role" a reopen put back), which connecting removes. Never a filled or
+ * linked one, never the name fields or pictures — and only fields of the same
+ * type, so the field stays exactly the field it was (a one-line field never
+ * turns into long text, a text never into a date it cannot read).
+ */
+export function connectableBuiltIns(kind: EntityKind, field: CharacterField, fields: readonly CharacterField[]): string[] {
+	if (!canConnectToBuiltIn(kind, field)) return [];
+	return connectableKindSpecs(kind)
+		.filter((d) => d.type === field.type && !builtInTaken(d.label, field, fields))
+		.map((d) => d.label);
+}
+
+/**
+ * Connect a field of the writer's own to a built-in field. Its name, type and
+ * words stay exactly as they are; the empty copies of that built-in go, and the
+ * field takes the first one's place. Returns the new field list. Throws when
+ * the built-in is not one `connectableBuiltIns` offers — a filled copy is never
+ * removed.
+ */
+export function connectToBuiltIn(kind: EntityKind, field: CharacterField, label: string, fields: readonly CharacterField[]): CharacterField[] {
+	if (!connectableBuiltIns(kind, field, fields).includes(label)) throw new Error(`“${label}” cannot be connected here`);
+	const isCopy = (f: CharacterField) => f !== field && builtInLabelOf(f).toLowerCase() === label.toLowerCase();
+	const slot = fields.findIndex(isCopy);
+	const out = fields.filter((f) => f !== field && !isCopy(f));
+	field.builtIn = label;
+	const at = slot < 0 ? fields.indexOf(field) : slot - fields.slice(0, slot).filter((f) => f === field).length;
+	out.splice(Math.max(0, Math.min(at, out.length)), 0, field);
+	return out;
+}
+
 export interface GroupedSection {
 	title: string;
 	icon: string;
@@ -728,7 +873,7 @@ export function groupFieldsIntoSections(kind: EntityKind, fields: CharacterField
 	const out: GroupedSection[] = [];
 
 	for (const section of spec.sections ?? []) {
-		const inSection = editable.filter((f) => section.fields.includes(f.label) && !placed.has(f.id));
+		const inSection = editable.filter((f) => section.fields.includes(builtInLabelOf(f)) && !placed.has(f.id));
 		if (inSection.length === 0) continue;
 		for (const f of inSection) placed.add(f.id);
 		out.push({ title: section.title, icon: section.icon, fields: inSection });

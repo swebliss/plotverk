@@ -46,7 +46,9 @@ import { dashArrayFor, needsRoundCap } from '../utils/edge-style';
 import { SvgGradientDefs, solidFromColor } from '../utils/svg-gradient';
 import { getContrastColor } from '../utils/color-contrast';
 import { ColorPickerPopover } from '../ui/color-picker-popover';
-import { createEntityFile } from '../entities/entity-manager';
+import { colorPersistCallbacks } from '../ui/color-persist';
+import { createEntityFile, findFocusScopes } from '../entities/entity-manager';
+import { renderScreenTitle } from '../ui/top-bar';
 import { ERA_SHEET, EVENT_HOW_LONG, getKindSpec } from '../entities/entity-kinds';
 import { parseBody, renderBody, applyFields } from '../entities/entity-body';
 import { splitFrontmatter, parseEntityDocument } from '../entities/entity-parse';
@@ -600,7 +602,15 @@ export class TimelineController {
 	}
 
 	private renderToolbar(parent: HTMLElement): void {
-		const bar = parent.createDiv({ cls: 'sg-tl-toolbar' });
+		const bar = parent.createDiv({ cls: 'sg-tl-toolbar pv-bar' });
+		// Computer/tablet: the white top bar starts with the screen name (opens the
+		// screen menu) and the book's name. Phones keep their own bar.
+		if (!Platform.isPhone) {
+			const root = this.ctrlHost.getProjectRoot();
+			// Focus scopes include a series' single books, so a book's Timeline shows that book's name.
+			const book = findFocusScopes(this.app, this.plugin.settings).find((s) => s.rootPath === root)?.name;
+			renderScreenTitle(bar, this.plugin, 'timeline', { projectRoot: root, bookName: book });
+		}
 
 		const orientBtn = bar.createEl('button', { cls: 'sg-tl-btn', title: t('timeline.toolbar.orientation') });
 		setPhosphorIcon(orientBtn, this.orientation === 'horizontal' ? 'rows' : 'columns', this.orientation === 'horizontal' ? '≡' : '⫴');
@@ -2572,8 +2582,7 @@ export class TimelineController {
 			palettes: this.plugin.settings.colorPalettes,
 			activePaletteId: this.plugin.settings.activeColorPaletteId,
 			savedColors: this.plugin.settings.savedColors ?? [],
-			onSaveColor: (c) => this.saveColor(c),
-			onRemoveSaved: (c) => this.removeSavedColor(c),
+			...colorPersistCallbacks(this.plugin),
 			onCommit: (c) => {
 				if (era) {
 					// The band repaints from the sheet once Obsidian has read the new Color.
@@ -2614,8 +2623,7 @@ export class TimelineController {
 			palettes: this.plugin.settings.colorPalettes,
 			activePaletteId: this.plugin.settings.activeColorPaletteId,
 			savedColors: this.plugin.settings.savedColors ?? [],
-			onSaveColor: (c) => this.saveColor(c),
-			onRemoveSaved: (c) => this.removeSavedColor(c),
+			...colorPersistCallbacks(this.plugin),
 			onCommit: (c) => this.updatePlotline(plotlineId, { color: c }),
 		});
 	}
@@ -2645,8 +2653,7 @@ export class TimelineController {
 			palettes: this.plugin.settings.colorPalettes,
 			activePaletteId: this.plugin.settings.activeColorPaletteId,
 			savedColors: this.plugin.settings.savedColors ?? [],
-			onSaveColor: (c) => this.saveColor(c),
-			onRemoveSaved: (c) => this.removeSavedColor(c),
+			...colorPersistCallbacks(this.plugin),
 			onCommit: (c) => this.setSpineColor(c),
 		});
 	}
@@ -3772,7 +3779,7 @@ export class TimelineController {
 		plotlines.forEach((p, i) => {
 			const row = list.createDiv({ cls: 'sg-tl-plotline-row' });
 
-			const swatch = row.createEl('button', { cls: 'sg-tl-color-swatch', attr: { 'aria-label': 'Plotline color' } });
+			const swatch = row.createEl('button', { cls: 'sg-tl-color-swatch', attr: { 'aria-label': t('timeline.plotlines.colorAria') } });
 			swatch.style.background = p.color;
 			swatch.addEventListener('click', () => {
 				ColorPickerPopover.show(swatch, {
@@ -3780,8 +3787,7 @@ export class TimelineController {
 					palettes: this.plugin.settings.colorPalettes,
 					activePaletteId: this.plugin.settings.activeColorPaletteId,
 					savedColors: this.plugin.settings.savedColors ?? [],
-					onSaveColor: (c) => this.saveColor(c),
-					onRemoveSaved: (c) => this.removeSavedColor(c),
+					...colorPersistCallbacks(this.plugin),
 					onPreview: (c) => { swatch.style.background = c; },
 					onCommit: (c) => this.updatePlotline(p.id, { color: c }),
 				});
@@ -4267,18 +4273,5 @@ export class TimelineController {
 		}));
 		this.renderPlotlinePanel();
 		this.renderLanesAndNodes();
-	}
-
-	private saveColor(c: string): void {
-		const saved = [...(this.plugin.settings.savedColors ?? [])];
-		if (!saved.includes(c)) {
-			this.plugin.settings.savedColors = [c, ...saved].slice(0, 32);
-			void this.plugin.saveSettings();
-		}
-	}
-
-	private removeSavedColor(c: string): void {
-		this.plugin.settings.savedColors = (this.plugin.settings.savedColors ?? []).filter((x) => x !== c);
-		void this.plugin.saveSettings();
 	}
 }

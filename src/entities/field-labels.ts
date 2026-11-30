@@ -9,10 +9,16 @@ import type { CharacterField } from '../grid-data';
  */
 const key = (label: string) => label.trim().toLowerCase();
 
-/** `label`, or `label 2`, `label 3`… — the first that no other field on the sheet uses. */
+/**
+ * `label`, or `label 2`, `label 3`… — the first that no other field on the
+ * sheet uses. The name of a built-in field another field was renamed from
+ * counts as used too ("Role", while "Papel" stands for the Role), so two
+ * fields never claim one built-in field's place.
+ */
 export function freeFieldLabel(label: string, fields: readonly CharacterField[], self?: CharacterField): string {
 	const base = label.trim();
-	const used = new Set(fields.filter((f) => f !== self && f.type !== 'image').map((f) => key(f.label)));
+	const others = fields.filter((f) => f !== self && f.type !== 'image');
+	const used = new Set([...others.map((f) => key(f.label)), ...others.flatMap((f) => (f.builtIn ? [key(f.builtIn)] : []))]);
 	if (!used.has(key(base))) return base;
 	for (let n = 2; ; n++) {
 		const next = `${base} ${n}`;

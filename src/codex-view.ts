@@ -4,9 +4,10 @@ import { ItemView, WorkspaceLeaf, TFile, Notice, Menu, FuzzySuggestModal, App, M
 import type StorygridPlugin from './main';
 import type { SocialMapsTab } from './social-maps-view';
 import { setPhosphorIcon, GRID_VIEW_ICON } from './utils/icons';
+import { renderScreenTitle } from './ui/top-bar';
 import { reportError, runSafely } from './utils/report-error';
 import { CharacterField, CharacterFieldTemplate, GridData } from './grid-data';
-import { ERA_SHEET, EntityKind, UNTYPED_KIND, getKindSpec, getCodexKindOrder, getCodexGroups, groupFieldsIntoSections } from './entities/entity-kinds';
+import { ERA_SHEET, EntityKind, UNTYPED_KIND, getKindSpec, getCodexKindOrder, getCodexGroups, groupFieldsIntoSections, builtInLabelOf, isRelationshipField } from './entities/entity-kinds';
 import { isEraHowLong } from './timeline/timeline-eras';
 import { buildRelationGraph, RelEntity, nonRelationText, parseRelationLines, relationChoices, fieldsToRelationSections, partitionRelationLines, classifyRelation, buildCustomRegistry, RELATIONSHIP_TYPE_OTHER, RelationLine } from './utils/relations';
 import {
@@ -16,7 +17,7 @@ import {
 	createEntityFile,
 	kindForFile,
 } from './entities/entity-manager';
-import { parseEntityDocument, mergeWithSpecDefaults } from './entities/entity-parse';
+import { parseEntityDocument, sheetFields, builtInFrontmatterValue } from './entities/entity-parse';
 import { renameEntitySheet } from './entities/sheet-rename';
 import { buildEntityTree, descendantNames, EntityTreeNode } from './entities/entity-tree';
 import { findSheetEditorLeaf, isSheetOpenInEditor, openSheetEditor } from './sheet-editor-view';
@@ -51,6 +52,26 @@ import { t } from './i18n';
 import { isFamilyGroup, hasFamilyTie } from './utils/story-tree';
 import { isEchoOfEarlierField } from './entities/field-types';
 import { isPortraitKind, portraitCardText } from './entities/portrait-kinds';
+import {
+	SCENES_COLUMN,
+	TableColumn,
+	TableColumnGroup,
+	TableSort,
+	MAX_COLUMN_WIDTH,
+	MIN_COLUMN_WIDTH,
+	cellRaw,
+	clampColumnWidth,
+	columnTracks,
+	fitColumnWidth,
+	cycleSort,
+	formatCell,
+	moveColumnBy,
+	moveColumnTo,
+	shownColumns,
+	sortRows,
+	tableColumnGroups,
+	toggleColumn,
+} from './entities/codex-table';
 
 export const VIEW_TYPE_CODEX = 'storygrid-codex-view';
 
@@ -81,6 +102,10 @@ const VIRTUAL_CARD_GAP = 14;
 const VIRTUAL_CARD_MIN_W = 210;
 /** Narrower track for portrait cards (~20% narrower) — matches .sg-codex-grid--portrait. */
 const VIRTUAL_CARD_MIN_W_PORTRAIT = 168;
+/** Table view row height (px), phones included (a 48px tap target) — must match CSS. */
+const TABLE_ROW_H = 48;
+/** The table's Name column sorts under this id (column ids are b:/o:/scenes). */
+const NAME_SORT = 'name';
 
 /** One card appearance of a character inside a grid, in story order. */
 interface Appearance {
@@ -126,8 +151,20 @@ export class StorygridCodexView extends ItemView {
 	private origin: CodexOrigin | null = null;
 	/** Entries left by clicking a relationship chip, newest last: "Back to <name>" walks them back. */
 	private cameFrom: string[] = [];
-	/** Gallery layout: 'tiles' (default card grid) or 'list' (detail rows) */
-	private viewMode: 'tiles' | 'list' = 'tiles';
+	/** Gallery layout: 'tiles' (default card grid), 'list' (detail rows) or 'table' (one row per sheet, a column per short fact) */
+	private viewMode: 'tiles' | 'list' | 'table' = 'tiles';
+	/** Table view: the column it is sorted by (not saved; back to the usual order for another kind). */
+	private tableSort: TableSort = { id: null, dir: 1 };
+	private tableSortKind: EntityKind | null = null;
+	/** Table view: redraws only the table (after a sort or a column change), not the whole Codex. */
+	private tableRerender: (() => void) | null = null;
+	/** Table view: the columns the open kind offers, as last drawn. */
+	private tableGroups: TableColumnGroup[] = [];
+	/** Table view: the Columns button, and the small Columns window while it is open. */
+	private colsBtn: HTMLElement | null = null;
+	private colsPop: HTMLElement | null = null;
+	private colsPopKind: EntityKind | null = null;
+	private colsPopCleanup: (() => void) | null = null;
 	/** Active windowed scroller for the list view (large collections only) */
 	private galleryScroller: VirtualScroller | null = null;
 	/** Watches the gallery container so the JS-computed column count in the
@@ -225,6 +262,11 @@ export class StorygridCodexView extends ItemView {
 			this._projectsDirty = true;
 		}));
 
+		// The table's Columns window belongs to this tab: another tab coming forward closes it.
+		this.registerEvent(this.app.workspace.on('active-leaf-change', (leaf) => {
+			if (leaf && leaf !== this.leaf) this.closeColumnsPicker(false);
+		}));
+
 		// Plot Grid cards followed a renamed sheet and are saved: recount "In N scenes".
 		const onGridLinksChanged = () => scheduleRefresh();
 		plotverkEvents.addEventListener('storygrid:grid-links-changed', onGridLinksChanged);
@@ -244,6 +286,7 @@ export class StorygridCodexView extends ItemView {
 		this.galleryResizeObserver?.disconnect();
 		this.galleryResizeObserver = null;
 		if (this.galleryResizeTimer) window.clearTimeout(this.galleryResizeTimer);
+		this.closeColumnsPicker(false);
 		if (this._projectChangedHandler) {
 			plotverkEvents.removeEventListener('storygrid:project-changed', this._projectChangedHandler);
 			this._projectChangedHandler = null;
@@ -476,6 +519,12 @@ export class StorygridCodexView extends ItemView {
 		const gen = ++this._renderGen;
 		const el = this.contentEl;
 		el.empty();
+		this.tableRerender = null;
+		this.colsBtn = null;
+		// The Columns window belongs to one kind's table: leaving it closes the window.
+		if (this.colsPop && (this.detailPath || this.viewMode !== 'table' || this.colsPopKind !== this.activeKind)) {
+			this.closeColumnsPicker(false);
+		}
 		// Marks "a single sheet's page is showing" for the stylesheet (the store's
 		// checker flags :has(), so the CSS keys off this class instead).
 		el.toggleClass('sg-codex-root--detail', !!this.detailPath);
@@ -585,7 +634,7 @@ export class StorygridCodexView extends ItemView {
 		const spec = getKindSpec(kind);
 		// Merge against the spec so empty (unwritten) fields are known — they
 		// power the "not written yet" chips and the completion meter.
-		const fields = mergeWithSpecDefaults(kind, parsed.fields, parsed.cleanSlate);
+		const fields = sheetFields(kind, parsed);
 		const entity: EntityInfo = {
 			file, kind, name: parsed.name, facts: [], imagePath: null, parent: null, entityId: null,
 		};
@@ -735,7 +784,7 @@ export class StorygridCodexView extends ItemView {
 		// A short identity line from the first couple of filled vitals (Role · Age)
 		const vitalsInline = fields
 			.filter((f) => f.type === 'text' && f.value.trim() &&
-				!nameLabels.includes(f.label) && f !== quoteField && !heroLabels.has(f.label))
+				!nameLabels.includes(builtInLabelOf(f)) && f !== quoteField && !heroLabels.has(builtInLabelOf(f)))
 			.slice(0, 2)
 			.map((f) => f.value.trim());
 		if (vitalsInline.length > 0) {
@@ -761,8 +810,8 @@ export class StorygridCodexView extends ItemView {
 			f.type === 'textarea' || f.type === 'list' || f.type === 'table';
 		const defaultLabels = new Set(spec.defaultFields.map((d) => d.label));
 		const factFields = fields.filter(
-			(f) => !isBlock(f) && f.type !== 'image' && f.value.trim() && defaultLabels.has(f.label) &&
-				!nameLabels.includes(f.label) && f !== quoteField && !heroLabels.has(f.label)
+			(f) => !isBlock(f) && f.type !== 'image' && f.value.trim() && defaultLabels.has(builtInLabelOf(f)) &&
+				!nameLabels.includes(builtInLabelOf(f)) && f !== quoteField && !heroLabels.has(builtInLabelOf(f))
 		);
 		if (factFields.length > 0) {
 			const box = aside.createDiv({ cls: 'sg-detail-facts' });
@@ -814,7 +863,7 @@ export class StorygridCodexView extends ItemView {
 		// still lists every field.
 		const heroFieldSpecs = spec.heroFields ?? [];
 		const filledHeroes = heroFieldSpecs
-			.map((heroSpec) => ({ heroSpec, matched: fields.find((f) => f.label === heroSpec.label) }))
+			.map((heroSpec) => ({ heroSpec, matched: fields.find((f) => builtInLabelOf(f) === heroSpec.label) }))
 			.filter(({ matched }) => !!matched?.value.trim());
 		if (filledHeroes.length > 0) {
 			const drivesSection = main.createDiv({ cls: 'sg-detail-section sg-detail-section--drives' });
@@ -824,7 +873,8 @@ export class StorygridCodexView extends ItemView {
 				const chip = drivesGrid.createDiv({ cls: 'sg-detail-drive-chip' });
 				const chipIcon = chip.createSpan({ cls: 'sg-detail-drive-icon' });
 				setPhosphorIcon(chipIcon, heroSpec.icon, '•');
-				const chipLabel = chip.createSpan({ cls: 'sg-detail-drive-label', text: heroSpec.label });
+				// The writer's own name for the drive ("Desejo" for a renamed Want).
+				const chipLabel = chip.createSpan({ cls: 'sg-detail-drive-label', text: matched?.label ?? heroSpec.label });
 				if (matched?.prompt) chipLabel.setAttr('title', matched.prompt);
 				chip.createDiv({ cls: 'sg-detail-drive-val', text: matched!.value.trim() });
 			}
@@ -836,7 +886,7 @@ export class StorygridCodexView extends ItemView {
 		// that links to real Codex entries, so both routes show up here.
 		{
 			const relSources = fields.filter(
-				(f) => (f.type === 'textarea' && /relationship/i.test(f.label)) ||
+				(f) => (f.type === 'textarea' && isRelationshipField(f)) ||
 					(f.type === 'tags' && f.config?.entityLink)
 			);
 			const relations: ReturnType<typeof parseRelationLines> = [];
@@ -922,14 +972,14 @@ export class StorygridCodexView extends ItemView {
 		const detailFields: CharacterField[] = [];
 		for (const section of grouped) {
 			for (const f of section.fields) {
-				if (factIds.has(f.id) || nameLabels.includes(f.label) || f === quoteField || heroLabels.has(f.label)) continue;
+				if (factIds.has(f.id) || nameLabels.includes(builtInLabelOf(f)) || f === quoteField || heroLabels.has(builtInLabelOf(f))) continue;
 				detailFields.push(f);
 			}
 		}
 		const blockFields = fields.filter(isBlock);
 		for (const f of blockFields) if (!detailFields.includes(f)) detailFields.push(f);
 
-		if (detailFields.every((f) => !f.value.trim()) && heroFieldSpecs.every((h) => !fields.find((f) => f.label === h.label)?.value.trim()) && factFields.length === 0) {
+		if (detailFields.every((f) => !f.value.trim()) && heroFieldSpecs.every((h) => !fields.find((f) => builtInLabelOf(f) === h.label)?.value.trim()) && factFields.length === 0) {
 			main.createDiv({ cls: 'sg-detail-empty', text: t('codex.detail.emptySheet') });
 		}
 
@@ -1226,20 +1276,27 @@ export class StorygridCodexView extends ItemView {
 	}
 
 	private renderHeader(el: HTMLElement, project: StoryProject): void {
-		const header = el.createDiv({ cls: 'sg-codex-header' });
+		const header = el.createDiv({ cls: 'sg-codex-header pv-bar' });
 		// Phones: two lines — title (project name small beneath it) + plain shortcut
-		// icons, then a full-width search field. Desktop/tablet keep the single row.
+		// icons, then a full-width search field. Computer/tablet: the white top bar —
+		// screen name (opens the screen menu) · book name · search · the one main button.
 		const phone = Platform.isPhone;
 		if (phone) header.addClass('sg-codex-header--phone');
 
-		const titleWrap = header.createDiv({ cls: 'sg-codex-title-wrap' });
-		const titleIcon = titleWrap.createSpan({ cls: 'sg-codex-title-icon' });
-		setPhosphorIcon(titleIcon, 'books', '◆');
-		const titleText = phone ? titleWrap.createDiv({ cls: 'sg-codex-title-text' }) : titleWrap;
-		titleText.createEl('h2', { cls: 'sg-codex-title', text: t('codex.title') });
-
-		// Project name — read-only; active project is set from the Dashboard only
-		(phone ? titleText : header).createSpan({ cls: 'sg-codex-project-name', text: project.name });
+		if (phone) {
+			const titleWrap = header.createDiv({ cls: 'sg-codex-title-wrap' });
+			const titleIcon = titleWrap.createSpan({ cls: 'sg-codex-title-icon' });
+			setPhosphorIcon(titleIcon, 'books', '◆');
+			const titleText = titleWrap.createDiv({ cls: 'sg-codex-title-text' });
+			titleText.createEl('h2', { cls: 'sg-codex-title', text: t('codex.title') });
+			// Project name — read-only; active project is set from the Dashboard only
+			titleText.createSpan({ cls: 'sg-codex-project-name', text: project.name });
+		} else {
+			renderScreenTitle(header, this.plugin, 'codex', {
+				projectRoot: project.rootPath, gridFile: project.gridFiles[0], bookName: project.name,
+			});
+			header.createDiv({ cls: 'pv-bar-spacer' });
+		}
 
 		// Search
 		const searchWrap = header.createDiv({ cls: 'sg-codex-search' });
@@ -1264,11 +1321,20 @@ export class StorygridCodexView extends ItemView {
 			}
 		});
 
-		// Standard quick-launch row — identical to the one in the Writers Panel and
-		// Dashboard headers; per-link visibility + placement come from Settings → Quick-links.
-		// "Open Codex" is left out here: it would open the page you are already on.
-		const quickLaunch = header.createDiv({ cls: 'sg-quicklaunch-row' });
-		this.plugin.renderQuickLaunchRow(quickLaunch, 'panel', project.gridFiles[0], ['codex']);
+		if (phone) {
+			// Phones keep their shortcut icons (the Writing Desk is often folded away there).
+			// "Open Codex" is left out here: it would open the page you are already on.
+			const quickLaunch = header.createDiv({ cls: 'sg-quicklaunch-row' });
+			this.plugin.renderQuickLaunchRow(quickLaunch, 'panel', project.gridFiles[0], ['codex']);
+			return;
+		}
+
+		// The one main button: "New Character" / "New Place" / … for the kind on screen.
+		const spec = getKindSpec(this.activeKind);
+		const newBtn = header.createEl('button', { cls: 'sg-codex-btn sg-codex-btn--primary' });
+		setPhosphorIcon(newBtn.createSpan(), 'plus', '+');
+		newBtn.createSpan({ text: t('codex.gallery.newEntity', { singular: spec.singular }) });
+		newBtn.addEventListener('click', () => this.createEntity(project, this.activeKind));
 	}
 
 	private renderSidebar(body: HTMLElement, project: StoryProject): void {
@@ -1351,6 +1417,13 @@ export class StorygridCodexView extends ItemView {
 				.onClick(() => { this.viewMode = 'tiles'; void this.renderAll(); }));
 			menu.addItem((item) => item.setTitle(t('codex.gallery.listView')).setIcon('list').setChecked(this.viewMode === 'list')
 				.onClick(() => { this.viewMode = 'list'; void this.renderAll(); }));
+			menu.addItem((item) => item.setTitle(t('codex.gallery.tableView')).setIcon('table').setChecked(this.viewMode === 'table')
+				.onClick(() => { this.viewMode = 'table'; void this.renderAll(); }));
+			if (this.viewMode === 'table') {
+				menu.addSeparator();
+				menu.addItem((item) => item.setTitle(t('codex.table.columnsMenu')).setIcon('sliders-horizontal')
+					.onClick(() => this.openColumnsPicker()));
+			}
 			const r = cog.getBoundingClientRect();
 			menu.showAtPosition({ x: r.right, y: r.bottom + 4 });
 		});
@@ -1395,8 +1468,25 @@ export class StorygridCodexView extends ItemView {
 		headText?.createEl('h3', { text: spec.plural });
 		headText?.createEl('p', { cls: 'sg-codex-section-tagline', text: spec.tagline });
 
-		// View mode toggle + New button (desktop/tablet; phones have the cog and + above)
-		const viewToggle = sectionHead.createDiv({ cls: 'sg-codex-view-toggle' });
+		// View mode toggle (desktop/tablet; phones have the cog and + above).
+		// On a computer it shares a corner with the table's Columns button.
+		const tools = Platform.isPhone ? sectionHead : sectionHead.createDiv({ cls: 'sg-codex-section-tools' });
+		// The kind's columns, known before the Columns button or window needs them (even with no sheets yet).
+		if (this.viewMode === 'table' && this.activeKind !== SETUP_KIND) this.refreshTableGroups(project);
+		if (!Platform.isPhone && this.viewMode === 'table' && this.activeKind !== SETUP_KIND) {
+			const colsBtn = tools.createEl('button', {
+				cls: 'sg-codex-cols-btn',
+				attr: { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': String(!!this.colsPop) },
+			});
+			setPhosphorIcon(colsBtn.createSpan({ cls: 'sg-codex-cols-btn-icon' }), 'sliders-horizontal', '≡');
+			colsBtn.createSpan({ text: t('codex.table.columns') });
+			colsBtn.addEventListener('click', () => {
+				if (this.colsPop) this.closeColumnsPicker(true);
+				else this.openColumnsPicker();
+			});
+			this.colsBtn = colsBtn;
+		}
+		const viewToggle = tools.createDiv({ cls: 'sg-codex-view-toggle' });
 		if (Platform.isPhone) viewToggle.hide();
 		const tileBtn = viewToggle.createEl('button', {
 			cls: 'sg-codex-view-btn' + (this.viewMode === 'tiles' ? ' is-active' : ''),
@@ -1411,15 +1501,24 @@ export class StorygridCodexView extends ItemView {
 		});
 		// 'rows', not 'list': the ☰ list glyph is the phone menu button's symbol.
 		setPhosphorIcon(listBtn, 'rows', '≡');
+		const tableBtn = viewToggle.createEl('button', {
+			cls: 'sg-codex-view-btn' + (this.viewMode === 'table' ? ' is-active' : ''),
+			title: t('codex.gallery.tableView'),
+			attr: { 'aria-label': t('codex.gallery.tableView') },
+		});
+		setPhosphorIcon(tableBtn, 'table', '▦');
 		tileBtn.addEventListener('click', () => { this.viewMode = 'tiles'; void this.renderAll(); });
 		listBtn.addEventListener('click', () => { this.viewMode = 'list'; void this.renderAll(); });
+		tableBtn.addEventListener('click', () => { this.viewMode = 'table'; void this.renderAll(); });
+		// A refresh while the Columns window is open: fresh columns, and placed
+		// under the button again now that the whole row is laid out.
+		if (this.colsPop) {
+			this.colsBtn?.setAttr('aria-expanded', 'true');
+			this.fillColumnsPicker(this.colsPop);
+			this.positionColumnsPicker();
+		}
 
-		const newBtn = sectionHead.createEl('button', { cls: 'sg-codex-btn sg-codex-btn--primary' });
-		if (Platform.isPhone) newBtn.hide();
-		const ni = newBtn.createSpan();
-		setPhosphorIcon(ni, 'plus', '+');
-		newBtn.createSpan({ text: t('codex.gallery.newEntity', { singular: spec.singular }) });
-		newBtn.addEventListener('click', () => this.createEntity(project, this.activeKind));
+		// The "New …" button sits in the top bar (computer/tablet); phones use the + above.
 
 		// Setups: the board (three stages) instead of a gallery.
 		if (this.activeKind === SETUP_KIND) {
@@ -1440,6 +1539,13 @@ export class StorygridCodexView extends ItemView {
 					e.name.toLowerCase().includes(q) ||
 					e.facts.some((fact) => fact.value.toLowerCase().includes(q))
 			);
+		}
+
+		// Table view: one row per sheet, a column per short fact (Places too, as flat rows).
+		if (this.viewMode === 'table' && entities.length > 0) {
+			if (spec.displayShape === 'row') this.renderQuickAdd(gallery, project);
+			this.renderTable(gallery, entities, this.plugin.entityIndex.list(project.rootPath, this.activeKind));
+			return;
 		}
 
 		// Locations are a hierarchy — render them as a tree unless searching
@@ -1558,6 +1664,597 @@ export class StorygridCodexView extends ItemView {
 			this.renderEntityCard(grid, entity);
 		}
 		this.wireCardRoving(grid, '.sg-codex-card');
+	}
+
+	// ─── Table view ────────────────────────────────────────────────────────────
+
+	/** The writer's saved columns for a kind, or undefined for the usual ones. */
+	private savedTableColumns(kind: EntityKind): string[] | undefined {
+		const saved = this.plugin.settings.codexTableColumns?.[kind];
+		return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : undefined;
+	}
+
+	/** The columns now shown for the open kind, in order. */
+	private currentTableColumnIds(): string[] {
+		return shownColumns(this.activeKind, this.tableGroups, this.savedTableColumns(this.activeKind)).map((c) => c.id);
+	}
+
+	/** Remember a kind's columns (or forget them: back to the usual ones), then redraw the table and the window. */
+	private saveTableColumns(kind: EntityKind, ids: string[] | null): void {
+		const settings = this.plugin.settings;
+		const next = { ...(settings.codexTableColumns ?? {}) };
+		if (ids === null) delete next[kind];
+		else next[kind] = ids;
+		settings.codexTableColumns = next;
+		// "Back to the usual columns" also brings back the fitted widths.
+		if (ids === null && settings.codexTableWidths?.[kind]) {
+			const widths = { ...settings.codexTableWidths };
+			delete widths[kind];
+			settings.codexTableWidths = widths;
+		}
+		runSafely(this.plugin.saveSettingsQuiet());
+		this.tableRerender?.();
+		if (this.colsPop) this.fillColumnsPicker(this.colsPop);
+	}
+
+	/** A column's name on its head and in the Columns window. */
+	private tableColumnLabel(col: TableColumn): string {
+		return col.id === SCENES_COLUMN ? t('codex.table.scenes') : col.label;
+	}
+
+	/** The columns the open kind offers. From every sheet of the kind, so a search never changes them. */
+	private refreshTableGroups(project: StoryProject): void {
+		const kind = this.activeKind;
+		this.tableGroups = tableColumnGroups(kind, this.plugin.entityIndex.list(project.rootPath, kind).map((e) => {
+			const cache = this.app.metadataCache.getFileCache(e.file);
+			return {
+				frontmatter: cache?.frontmatter ?? null,
+				headings: (cache?.headings ?? []).filter((h) => h.level === 2).map((h) => h.heading),
+			};
+		}));
+	}
+
+	/** `allOfKind`: every sheet of the kind, unfiltered — column widths fit these, so typing in search never makes columns jump. */
+	private renderTable(gallery: HTMLElement, entities: EntityInfo[], allOfKind: EntityInfo[]): void {
+		const kind = this.activeKind;
+		gallery.addClass('sg-codex-gallery--table');
+		if (this.tableSortKind !== kind) {
+			this.tableSort = { id: null, dir: 1 };
+			this.tableSortKind = kind;
+		}
+		const host = gallery.createDiv({ cls: 'sg-codex-table-host' });
+		const gen = this._renderGen;
+		const draw = () => {
+			if (gen !== this._renderGen || !host.isConnected) return;
+			this.drawTable(host, kind, entities, allOfKind);
+		};
+		this.tableRerender = draw;
+		draw();
+		// The web fonts may still be loading: fit the widths again once they are in.
+		const fonts = this.containerEl.doc.fonts;
+		if (fonts && fonts.status !== 'loaded') runSafely(fonts.ready.then(() => draw()));
+	}
+
+	private drawTable(host: HTMLElement, kind: EntityKind, entities: EntityInfo[], allOfKind: EntityInfo[]): void {
+		const spec = getKindSpec(kind);
+		this.galleryScroller?.destroy();
+		this.galleryScroller = null;
+		// A sort or a column change redraws in place: keep the writer where they were.
+		const oldFrame = host.querySelector<HTMLElement>('.sg-codex-table-frame');
+		const keepLeft = oldFrame?.scrollLeft ?? 0;
+		const keepTop = oldFrame?.scrollTop ?? 0;
+		host.empty();
+
+		const columns = shownColumns(kind, this.tableGroups, this.savedTableColumns(kind));
+		if (this.tableSort.id && this.tableSort.id !== NAME_SORT && !columns.some((c) => c.id === this.tableSort.id)) {
+			this.tableSort = { id: null, dir: 1 };
+		}
+		const words = { yes: t('codex.table.yes'), no: t('codex.table.no') };
+		const rowOf = (entity: EntityInfo) => {
+			const fm = this.app.metadataCache.getFileCache(entity.file)?.frontmatter ?? null;
+			const cells = columns.map((col) => col.id === SCENES_COLUMN
+				? String((this.appearanceIndex.get(entity.file.path) ?? []).length)
+				: formatCell(cellRaw(col, fm), words));
+			return { entity, cells };
+		};
+		const rows = entities.map(rowOf);
+		const sort = this.tableSort;
+		let ordered = rows;
+		if (sort.id === NAME_SORT) {
+			ordered = sortRows(rows, (r) => r.entity.name, false, sort.dir);
+		} else if (sort.id) {
+			const i = columns.findIndex((c) => c.id === sort.id);
+			ordered = sortRows(rows, (r) => r.cells[i], columns[i].numeric, sort.dir);
+		}
+
+		// Every column as wide as what is in it, or as wide as the writer dragged
+		// it. All rows share the same tracks so the columns line up; a filler
+		// takes any room left. Wider than the frame: it scrolls sideways, the name stays put.
+		const phone = Platform.isPhone;
+		const savedWidths = this.plugin.settings.codexTableWidths?.[kind] ?? {};
+		const savedWidth = (id: string): number | null => {
+			const w = savedWidths[id];
+			return typeof w === 'number' ? clampColumnWidth(w) : null;
+		};
+		const measure = this.textMeasurer();
+		// Fitted to every sheet of the kind (the first 500 in their usual order),
+		// never to a search result or a sort, so the columns stay put.
+		const sample = (allOfKind.length > 0 ? allOfKind : entities).slice(0, 500).map(rowOf);
+		const titleWidth = (label: string) => measure(label, 600, 13, 'sans') + 24; // + the sort arrow, its gap and a little room
+		// Name cell: photo 30 + gap 11, padding 24, edge 1; on a computer also the pencil
+		// (gap 11 + 28, or + 44 on a touch screen, where it is a full tap target).
+		const coarse = this.containerEl.win.matchMedia('(hover: none) and (pointer: coarse)').matches;
+		const nameExtra = 66 + (phone ? 0 : 11 + (coarse ? 44 : 28));
+		const widths = [
+			savedWidth(NAME_SORT) ?? fitColumnWidth(sample.map((r) => measure(r.entity.name, 600, 14, 'serif')), titleWidth(t('codex.table.name')), nameExtra, phone ? 180 : 300),
+			...columns.map((c, i) => savedWidth(c.id)
+				?? fitColumnWidth(sample.map((r) => measure(r.cells[i], 500, 13, 'sans')), titleWidth(this.tableColumnLabel(c)), 26, phone ? 200 : 280)),
+		];
+		const columnIds = [NAME_SORT, ...columns.map((c) => c.id)];
+
+		const frame = host.createDiv({ cls: 'sg-codex-table-frame' });
+		const table = frame.createDiv({
+			cls: 'sg-codex-table',
+			attr: { role: 'table', 'aria-label': spec.plural, 'aria-rowcount': String(ordered.length + 1) },
+		});
+		// Phones: "Swipe for more" under the table while it is wider than the screen.
+		let swipe: HTMLElement | null = null;
+		const applyWidths = () => {
+			const total = widths.reduce((sum, w) => sum + w, 0);
+			table.setCssProps({ '--sg-table-cols': columnTracks(widths), '--sg-table-min': `${total}px` });
+			swipe?.toggle(total > frame.clientWidth);
+		};
+		applyWidths();
+
+		// Column heads: click to sort (A–Z, Z–A, usual order); drag the edge to change the width.
+		const head = table.createDiv({ cls: 'sg-codex-table-head', attr: { role: 'rowgroup' } });
+		const headRow = head.createDiv({ cls: 'sg-codex-table-row sg-codex-table-row--head', attr: { role: 'row' } });
+		const headCell = (index: number, label: string, numeric: boolean, extraCls = '') => {
+			const id = columnIds[index];
+			const on = sort.id === id;
+			const cell = headRow.createDiv({
+				cls: `sg-codex-table-cell sg-codex-table-th${extraCls}${numeric ? ' is-num' : ''}${on ? ' is-sorted' : ''}`,
+				attr: { role: 'columnheader', 'aria-sort': on ? (sort.dir === 1 ? 'ascending' : 'descending') : 'none' },
+			});
+			const btn = cell.createEl('button', { cls: 'sg-codex-table-sort', attr: { type: 'button', title: t('codex.table.sortHint', { column: label }) } });
+			btn.createSpan({ cls: 'sg-codex-table-th-label', text: label });
+			setPhosphorIcon(btn.createSpan({ cls: 'sg-codex-table-sort-icon' }), on && sort.dir === -1 ? 'arrow-down' : 'arrow-up', on && sort.dir === -1 ? '↓' : '↑');
+			btn.addEventListener('click', () => {
+				this.tableSort = cycleSort(this.tableSort, id);
+				this.tableRerender?.();
+			});
+			const handle = cell.createSpan({
+				cls: 'sg-codex-table-resize',
+				attr: {
+					role: 'separator', tabindex: '0', 'aria-orientation': 'vertical',
+					'aria-label': t('codex.table.resizeHint', { column: label }), title: t('codex.table.resizeHint', { column: label }),
+				},
+			});
+			this.wireColumnResize(handle, kind, id, () => widths[index], (w) => { widths[index] = w; applyWidths(); });
+		};
+		headCell(0, t('codex.table.name'), false, ' sg-codex-table-col-name');
+		columns.forEach((c, i) => headCell(i + 1, this.tableColumnLabel(c), c.numeric));
+		headRow.createDiv({ cls: 'sg-codex-table-cell sg-codex-table-fill', attr: { 'aria-hidden': 'true' } });
+
+		const bodyEl = table.createDiv({ cls: 'sg-codex-table-body', attr: { role: 'rowgroup' } });
+		const renderRow = (i: number) => this.renderTableRow(bodyEl, ordered[i].entity, ordered[i].cells, columns, spec, i + 2);
+		if (ordered.length > VIRTUALIZE_MIN) {
+			bodyEl.addClass('is-virtualized');
+			const gen = this._renderGen;
+			this.galleryScroller = new VirtualScroller({
+				scrollEl: frame,
+				contentEl: bodyEl,
+				count: ordered.length,
+				itemH: TABLE_ROW_H,
+				columns: 1,
+				overscan: Platform.isMobile ? VIRTUAL_OVERSCAN_MOBILE : VIRTUAL_OVERSCAN,
+				isStale: () => gen !== this._renderGen || !bodyEl.isConnected,
+				renderSlice: (start, end) => {
+					for (let i = start; i <= end; i++) renderRow(i);
+					this.wireCardRoving(bodyEl, '.sg-codex-table-row');
+				},
+			});
+		} else {
+			for (let i = 0; i < ordered.length; i++) renderRow(i);
+			this.wireCardRoving(bodyEl, '.sg-codex-table-row');
+		}
+		if (keepLeft || keepTop) {
+			frame.scrollLeft = keepLeft;
+			frame.scrollTop = keepTop;
+		}
+
+		// What the table shows, in words: how many, and how it is sorted.
+		const foot = host.createDiv({ cls: 'sg-codex-table-foot' });
+		foot.createSpan({
+			text: ordered.length === 1
+				? t('codex.table.countOne', { count: ordered.length, singular: spec.singular.toLowerCase() })
+				: t('codex.table.countOther', { count: ordered.length, plural: spec.plural.toLowerCase() }),
+		});
+		foot.createSpan({ cls: 'sg-codex-table-foot-dot', text: '·' });
+		foot.createSpan({ text: this.tableSortWords(columns) });
+		if (phone) {
+			swipe = foot.createSpan({ cls: 'sg-codex-table-swipe' });
+			setPhosphorIcon(swipe.createSpan(), 'arrows-left-right', '↔');
+			swipe.createSpan({ text: t('codex.table.swipe') });
+			applyWidths();
+		}
+	}
+
+	/** Measures a line of text in Plotverk's sans or the book serif, for fitting column widths. */
+	private textMeasurer(): (text: string, weight: number, size: number, face: 'sans' | 'serif') => number {
+		const doc = this.containerEl.doc;
+		const ctx = doc.createElement('canvas').getContext('2d');
+		const style = this.containerEl.win.getComputedStyle(doc.body);
+		const sans = style.getPropertyValue('--pv-font').trim() || 'sans-serif';
+		const serif = style.getPropertyValue('--pv-serif').trim() || 'serif';
+		return (text, weight, size, face) => {
+			if (!text) return 0;
+			if (!ctx) return text.length * size * 0.55;
+			ctx.font = `${weight} ${size}px ${face === 'serif' ? serif : sans}`;
+			return ctx.measureText(text).width;
+		};
+	}
+
+	/** Remember a column width the writer dragged (null: fit it to its content again). */
+	private saveTableWidth(kind: EntityKind, id: string, width: number | null): void {
+		const settings = this.plugin.settings;
+		const all = { ...(settings.codexTableWidths ?? {}) };
+		const forKind = { ...(all[kind] ?? {}) };
+		if (width === null) delete forKind[id];
+		else forKind[id] = width;
+		if (Object.keys(forKind).length > 0) all[kind] = forKind;
+		else delete all[kind];
+		settings.codexTableWidths = all;
+		runSafely(this.plugin.saveSettingsQuiet());
+		if (this.colsPop) this.fillColumnsPicker(this.colsPop);
+	}
+
+	/**
+	 * The edge of a column head: drag it to make the column wider or narrower,
+	 * double-click to fit it to its content again. Arrow keys work too. The
+	 * handle owns the pointer from press to release, so a touch drag never
+	 * scrolls the table instead.
+	 */
+	private wireColumnResize(handle: HTMLElement, kind: EntityKind, id: string, getWidth: () => number, applyWidth: (w: number) => void): void {
+		// Screen readers hear the width; it follows every change.
+		handle.setAttrs({ 'aria-valuemin': String(MIN_COLUMN_WIDTH), 'aria-valuemax': String(MAX_COLUMN_WIDTH), 'aria-valuenow': String(getWidth()) });
+		const setWidth = (w: number) => {
+			applyWidth(w);
+			handle.setAttr('aria-valuenow', String(w));
+		};
+		const fitAgain = () => {
+			this.saveTableWidth(kind, id, null);
+			this.tableRerender?.();
+		};
+		handle.addEventListener('click', (e) => e.stopPropagation());
+		handle.addEventListener('dblclick', (e) => {
+			e.stopPropagation();
+			fitAgain();
+		});
+		// Arrow keys change the width (saved once the keys rest); Enter fits it again.
+		let saveTimer: number | null = null;
+		handle.addEventListener('keydown', (e) => {
+			if (e.key === 'Enter') {
+				e.preventDefault();
+				if (saveTimer !== null) this.containerEl.win.clearTimeout(saveTimer);
+				fitAgain();
+				return;
+			}
+			if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+			e.preventDefault();
+			const w = clampColumnWidth(getWidth() + (e.key === 'ArrowRight' ? 16 : -16));
+			setWidth(w);
+			if (saveTimer !== null) this.containerEl.win.clearTimeout(saveTimer);
+			saveTimer = this.containerEl.win.setTimeout(() => {
+				saveTimer = null;
+				this.saveTableWidth(kind, id, getWidth());
+			}, 400);
+		});
+		handle.addEventListener('pointerdown', (e: PointerEvent) => {
+			if (e.button !== 0) return;
+			e.preventDefault();
+			e.stopPropagation();
+			handle.setPointerCapture(e.pointerId);
+			handle.addClass('is-active');
+			const startX = e.clientX;
+			const startWidth = getWidth();
+			const onMove = (ev: PointerEvent) => setWidth(clampColumnWidth(startWidth + ev.clientX - startX));
+			const finish = (keep: boolean) => {
+				handle.removeEventListener('pointermove', onMove);
+				handle.removeEventListener('pointerup', onUp);
+				handle.removeEventListener('pointercancel', onCancel);
+				if (handle.hasPointerCapture(e.pointerId)) handle.releasePointerCapture(e.pointerId);
+				handle.removeClass('is-active');
+				if (!keep) setWidth(startWidth);
+				else if (getWidth() !== startWidth) this.saveTableWidth(kind, id, getWidth());
+			};
+			const onUp = () => finish(true);
+			const onCancel = () => finish(false);
+			handle.addEventListener('pointermove', onMove);
+			handle.addEventListener('pointerup', onUp);
+			handle.addEventListener('pointercancel', onCancel);
+		});
+	}
+
+	/** "sorted by Age, youngest first" / "in the usual order". */
+	private tableSortWords(columns: TableColumn[]): string {
+		const sort = this.tableSort;
+		if (!sort.id) return t('codex.table.usualOrder');
+		const asc = sort.dir === 1;
+		if (sort.id === NAME_SORT) {
+			return t('codex.table.sortedBy', { column: t('codex.table.name'), direction: t(asc ? 'codex.table.dirAZ' : 'codex.table.dirZA') });
+		}
+		const col = columns.find((c) => c.id === sort.id);
+		if (!col) return t('codex.table.usualOrder');
+		let direction: string;
+		if (col.id === SCENES_COLUMN) direction = t(asc ? 'codex.table.dirFewest' : 'codex.table.dirMost');
+		else if (col.id === 'b:Age') direction = t(asc ? 'codex.table.dirYoungest' : 'codex.table.dirOldest');
+		else if (col.numeric) direction = t(asc ? 'codex.table.dirSmallest' : 'codex.table.dirLargest');
+		else direction = t(asc ? 'codex.table.dirAZ' : 'codex.table.dirZA');
+		return t('codex.table.sortedBy', { column: this.tableColumnLabel(col), direction });
+	}
+
+	private renderTableRow(
+		bodyEl: HTMLElement,
+		entity: EntityInfo,
+		cells: string[],
+		columns: TableColumn[],
+		spec: ReturnType<typeof getKindSpec>,
+		rowIndex: number
+	): void {
+		const row = bodyEl.createDiv({
+			cls: 'sg-codex-table-row',
+			attr: { role: 'row', 'aria-rowindex': String(rowIndex) },
+		});
+		row.addEventListener('keydown', (e) => this.handleCardGroupKeydown(e, bodyEl, '.sg-codex-table-row', row, false));
+
+		// Name: round photo + the name in the book serif, pinned on the left.
+		const nameCell = row.createDiv({ cls: 'sg-codex-table-cell sg-codex-table-col-name', attr: { role: 'rowheader' } });
+		const avatar = nameCell.createDiv({ cls: 'sg-codex-table-avatar' });
+		if (entity.imagePath) {
+			const imgFile = this.app.vault.getAbstractFileByPath(entity.imagePath);
+			if (imgFile instanceof TFile) {
+				avatar.createEl('img', { attr: { src: this.app.vault.getResourcePath(imgFile), alt: '', loading: 'lazy' } });
+			}
+		}
+		if (!avatar.querySelector('img')) {
+			avatar.addClass('is-icon');
+			const look = entity.kind === 'character' ? { icon: 'user', fallbackIcon: '👤' } : this.sheetIcon(entity.file, spec);
+			setPhosphorIcon(avatar.createDiv({ cls: 'sg-codex-table-avatar-icon' }), look.icon, look.fallbackIcon);
+		}
+		nameCell.createSpan({ cls: 'sg-codex-table-name', text: entity.name, attr: { title: entity.name } });
+		if (!Platform.isPhone) {
+			const editBtn = nameCell.createEl('button', {
+				cls: 'sg-codex-table-edit',
+				attr: { type: 'button', title: t('codex.card.editSheet'), 'aria-label': t('codex.card.editSheet') },
+			});
+			setPhosphorIcon(editBtn, 'note-pencil', '✎');
+			editBtn.addEventListener('click', (e) => {
+				e.stopPropagation();
+				runSafely(this.editEntity(entity));
+			});
+		}
+
+		columns.forEach((col, i) => {
+			const text = cells[i];
+			const cell = row.createDiv({ cls: `sg-codex-table-cell${col.numeric ? ' is-num' : ''}`, attr: { role: 'cell' } });
+			if (col.id === SCENES_COLUMN && text === '0') cell.addClass('is-zero');
+			if (text) {
+				cell.setText(text);
+				cell.setAttr('title', text);
+			}
+		});
+		row.createDiv({ cls: 'sg-codex-table-cell sg-codex-table-fill', attr: { 'aria-hidden': 'true' } });
+
+		this.wireEntryOpen(row, entity);
+		row.addEventListener('contextmenu', (e) => {
+			e.preventDefault();
+			this.showEntityMenu(e, entity);
+		});
+	}
+
+	// ─── Table view: the Columns window ────────────────────────────────────────
+
+	private openColumnsPicker(): void {
+		if (this.colsPop || this.viewMode !== 'table') return;
+		const doc = this.containerEl.doc;
+		const pop = doc.body.createDiv({
+			cls: 'sg-codex-cols-pop' + (Platform.isPhone ? ' sg-codex-cols-pop--phone' : ''),
+			attr: { role: 'dialog', 'aria-label': t('codex.table.columnsFor', { plural: getKindSpec(this.activeKind).plural }) },
+		});
+		this.colsPop = pop;
+		this.colsPopKind = this.activeKind;
+		this.colsBtn?.setAttr('aria-expanded', 'true');
+		this.fillColumnsPicker(pop);
+		this.positionColumnsPicker();
+
+		// Escape closes; a click outside the window (not on its button) closes.
+		// Escape is heard on the whole page: focus may have dropped out of the
+		// window (a refill, a click on its title) and Escape must still close it.
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key !== 'Escape') return;
+			const active = doc.activeElement;
+			if (active && active !== doc.body && !pop.contains(active) && !this.containerEl.contains(active)) return;
+			e.preventDefault();
+			e.stopPropagation();
+			this.closeColumnsPicker(true);
+		};
+		const onDown = (e: PointerEvent) => {
+			const target = e.target as Node | null;
+			if (!target || pop.contains(target) || this.colsBtn?.contains(target)) return;
+			this.closeColumnsPicker(false);
+		};
+		const onResize = () => this.positionColumnsPicker();
+		doc.addEventListener('keydown', onKey, true);
+		doc.addEventListener('pointerdown', onDown, true);
+		doc.defaultView?.addEventListener('resize', onResize);
+		this.colsPopCleanup = () => {
+			doc.removeEventListener('keydown', onKey, true);
+			doc.removeEventListener('pointerdown', onDown, true);
+			doc.defaultView?.removeEventListener('resize', onResize);
+		};
+		pop.querySelector<HTMLElement>('.sg-codex-cols-item')?.focus();
+	}
+
+	private closeColumnsPicker(returnFocus: boolean): void {
+		this.colsPopCleanup?.();
+		this.colsPopCleanup = null;
+		this.colsPop?.remove();
+		this.colsPop = null;
+		this.colsPopKind = null;
+		this.colsBtn?.setAttr('aria-expanded', 'false');
+		if (returnFocus) this.colsBtn?.focus();
+	}
+
+	/** Under the Columns button, right edges lined up (phones: a sheet at the bottom, placed by CSS). */
+	private positionColumnsPicker(): void {
+		const pop = this.colsPop;
+		if (!pop || Platform.isPhone) return;
+		const btn = this.colsBtn;
+		const win = this.containerEl.win;
+		if (!btn || !btn.isConnected) return;
+		const r = btn.getBoundingClientRect();
+		const width = pop.offsetWidth || 280;
+		const left = Math.max(8, Math.min(r.right - width, win.innerWidth - width - 8));
+		const top = r.bottom + 6;
+		pop.setCssProps({
+			'--sg-cols-left': `${left}px`,
+			'--sg-cols-top': `${top}px`,
+			'--sg-cols-max-h': `${Math.max(200, win.innerHeight - top - 12)}px`,
+		});
+	}
+
+	private fillColumnsPicker(pop: HTMLElement): void {
+		const kind = this.activeKind;
+		const spec = getKindSpec(kind);
+		const focusedId = pop.querySelector<HTMLElement>('.sg-codex-cols-item:focus')?.dataset.col;
+		pop.empty();
+		pop.createDiv({ cls: 'sg-codex-cols-title', text: t('codex.table.columnsFor', { plural: spec.plural }) });
+
+		const list = pop.createDiv({ cls: 'sg-codex-cols-list' });
+		const fixed = list.createDiv({ cls: 'sg-codex-cols-item is-fixed', attr: { 'aria-disabled': 'true' } });
+		setPhosphorIcon(fixed.createSpan({ cls: 'sg-codex-cols-dots' }), 'dots-six-vertical', '⋮');
+		fixed.createSpan({ cls: 'sg-codex-cols-label', text: t('codex.table.nameAndPhoto') });
+		fixed.createSpan({ cls: 'sg-codex-cols-note', text: t('codex.table.alwaysFirst') });
+		fixed.createSpan({ cls: 'sg-codex-cols-check is-on' });
+
+		// The columns in the table come first, in the table's order: dragging one
+		// moves it here and in the table alike. The others wait below, under the
+		// sheet's own headings; ticking one adds it at the end of the table.
+		const shown = this.currentTableColumnIds();
+		const byId = new Map(this.tableGroups.flatMap((g) => g.columns).map((c) => [c.id, c]));
+		const addItem = (col: TableColumn, on: boolean) => {
+			const item = list.createDiv({
+				cls: 'sg-codex-cols-item' + (on ? ' is-on' : ''),
+				attr: { role: 'checkbox', tabindex: '0', 'aria-checked': String(on), 'data-col': col.id },
+			});
+			const dots = item.createSpan({ cls: 'sg-codex-cols-dots' + (on ? '' : ' is-off'), attr: { 'aria-hidden': 'true' } });
+			setPhosphorIcon(dots, 'dots-six-vertical', '⋮');
+			item.createSpan({ cls: 'sg-codex-cols-label', text: this.tableColumnLabel(col) });
+			if (col.id === SCENES_COLUMN) item.createSpan({ cls: 'sg-codex-cols-note', text: t('codex.table.fromPlotGrid') });
+			item.createSpan({ cls: 'sg-codex-cols-check' + (on ? ' is-on' : '') });
+
+			item.addEventListener('click', () => this.saveTableColumns(kind, toggleColumn(this.currentTableColumnIds(), col.id)));
+			item.addEventListener('keydown', (e) => this.handleColumnsItemKey(e, list, item, kind, col.id));
+			if (on) {
+				dots.setAttr('title', t('codex.table.dragHint'));
+				this.wireColumnDrag(dots, item, list, kind, col.id);
+			} else {
+				dots.addEventListener('click', (e) => e.stopPropagation());
+			}
+		};
+
+		const shownCols = shown.map((id) => byId.get(id)).filter((c): c is TableColumn => !!c);
+		if (shownCols.length > 0) {
+			list.createDiv({ cls: 'sg-codex-cols-group', text: t('codex.table.groupShown') });
+			for (const col of shownCols) addItem(col, true);
+		}
+		const groupTitle = (g: TableColumnGroup) => {
+			if (g.type === 'section') return g.title;
+			if (g.type === 'own') return t('codex.table.groupOwn');
+			if (g.type === 'story') return t('codex.table.groupStory');
+			return t('codex.table.groupMore');
+		};
+		for (const group of this.tableGroups) {
+			const hidden = group.columns.filter((c) => !shown.includes(c.id));
+			if (hidden.length === 0) continue;
+			list.createDiv({ cls: 'sg-codex-cols-group', text: groupTitle(group) });
+			for (const col of hidden) addItem(col, false);
+		}
+
+		const foot = pop.createDiv({ cls: 'sg-codex-cols-foot' });
+		const reset = foot.createEl('button', { cls: 'sg-codex-cols-reset', attr: { type: 'button' }, text: t('codex.table.backToUsual') });
+		reset.disabled = this.savedTableColumns(kind) === undefined && !this.plugin.settings.codexTableWidths?.[kind];
+		reset.addEventListener('click', () => this.saveTableColumns(kind, null));
+
+		if (focusedId) pop.querySelector<HTMLElement>(`.sg-codex-cols-item[data-col="${CSS.escape(focusedId)}"]`)?.focus();
+	}
+
+	/** Enter/Space shows or hides; arrows move between rows; Alt+arrows move a shown column earlier or later. */
+	private handleColumnsItemKey(e: KeyboardEvent, list: HTMLElement, item: HTMLElement, kind: EntityKind, id: string): void {
+		if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) {
+			e.preventDefault();
+			item.click();
+			return;
+		}
+		if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+		e.preventDefault();
+		const delta = e.key === 'ArrowDown' ? 1 : -1;
+		if (e.altKey) {
+			const ids = this.currentTableColumnIds();
+			if (ids.includes(id)) this.saveTableColumns(kind, moveColumnBy(ids, id, delta));
+			return;
+		}
+		const items = Array.from(list.querySelectorAll<HTMLElement>('.sg-codex-cols-item[data-col]'));
+		const i = items.indexOf(item);
+		items[Math.max(0, Math.min(items.length - 1, i + delta))]?.focus();
+	}
+
+	/**
+	 * Drag a shown column by its dots onto another shown one: it takes that
+	 * column's place, in the window and in the table. The handle owns the
+	 * pointer from press to release, so a touch drag never scrolls the window.
+	 */
+	private wireColumnDrag(handle: HTMLElement, item: HTMLElement, list: HTMLElement, kind: EntityKind, id: string): void {
+		handle.addEventListener('click', (e) => e.stopPropagation());
+		handle.addEventListener('pointerdown', (e: PointerEvent) => {
+			if (e.button !== 0) return;
+			e.preventDefault();
+			e.stopPropagation();
+			handle.setPointerCapture(e.pointerId);
+			item.addClass('is-dragging');
+			let target: HTMLElement | null = null;
+			// The line shows where it lands: above a column further up, below one further down.
+			const setTarget = (next: HTMLElement | null) => {
+				if (next === target) return;
+				target?.removeClass('is-drop-target');
+				target?.removeClass('is-drop-after');
+				target = next;
+				if (!target) return;
+				const after = !!(item.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING);
+				target.addClass(after ? 'is-drop-after' : 'is-drop-target');
+			};
+			const onMove = (ev: PointerEvent) => {
+				const over = this.containerEl.doc.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>('.sg-codex-cols-item[data-col]') ?? null;
+				const ok = over && over !== item && list.contains(over) && over.hasClass('is-on');
+				setTarget(ok ? over : null);
+			};
+			const finish = (apply: boolean) => {
+				handle.removeEventListener('pointermove', onMove);
+				handle.removeEventListener('pointerup', onUp);
+				handle.removeEventListener('pointercancel', onCancel);
+				if (handle.hasPointerCapture(e.pointerId)) handle.releasePointerCapture(e.pointerId);
+				item.removeClass('is-dragging');
+				const targetId = target?.dataset.col;
+				setTarget(null);
+				if (apply && targetId) this.saveTableColumns(kind, moveColumnTo(this.currentTableColumnIds(), id, targetId));
+			};
+			const onUp = () => finish(true);
+			const onCancel = () => finish(false);
+			handle.addEventListener('pointermove', onMove);
+			handle.addEventListener('pointerup', onUp);
+			handle.addEventListener('pointercancel', onCancel);
+		});
 	}
 
 	/**
@@ -1768,10 +2465,11 @@ export class StorygridCodexView extends ItemView {
 			const fm: Record<string, unknown> = entity.kind === 'character'
 				? this.app.metadataCache.getFileCache(entity.file)?.frontmatter ?? {}
 				: {};
-			const role = String(fm['role'] ?? '').trim();
-			const age = String(fm['age'] ?? '').trim();
-			const want = String(fm['want'] ?? '').trim();
-			const need = String(fm['need'] ?? '').trim();
+			// Under whatever name the writer gave these fields (Role renamed Papel).
+			const role = String(builtInFrontmatterValue(fm, 'Role') ?? '').trim();
+			const age = String(builtInFrontmatterValue(fm, 'Age') ?? '').trim();
+			const want = String(builtInFrontmatterValue(fm, 'Want') ?? '').trim();
+			const need = String(builtInFrontmatterValue(fm, 'Need') ?? '').trim();
 
 			if (role || age) {
 				const subtitle = bodyEl.createDiv({ cls: 'sg-codex-card-portrait-subtitle' });

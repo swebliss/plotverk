@@ -2,6 +2,7 @@ import { ItemView, WorkspaceLeaf, setIcon } from 'obsidian';
 import type StorygridPlugin from './main';
 import { MODULES, type IntentId, type WritingStyle } from './modules';
 import { t } from './i18n';
+import { createLockup } from './ui/brand-mark';
 import { setPhosphorIcon } from './utils/icons';
 
 export const VIEW_TYPE_INTENT = 'storygrid-intent';
@@ -147,6 +148,7 @@ export class IntentView extends ItemView {
 		const wrap = el.createDiv({ cls: 'sg-intent-wrap' });
 
 		const hero = wrap.createDiv({ cls: 'sg-intent-hero' });
+		createLockup(hero.createDiv({ cls: 'sg-intent-brand' }), 'sg-intent-lockup');
 		hero.createEl('h1', { cls: 'sg-intent-title', text: t('intent.step1.title') });
 		hero.createEl('p', {
 			cls: 'sg-intent-tagline',

@@ -1,6 +1,6 @@
 import { plotverkEvents } from './utils/plotverk-events';
 import { movedPath, movedRoot, onPathMove } from './utils/project-move';
-import { ItemView, WorkspaceLeaf } from 'obsidian';
+import { ItemView, Platform, WorkspaceLeaf } from 'obsidian';
 import { onSettingsChanged } from './utils/obsidian-internals';
 import type StorygridPlugin from './main';
 import { RelGraphController } from './rel-graph-view';
@@ -10,6 +10,7 @@ import { isSafetyNetPath } from './utils/safety-paths';
 import { pickScopeRoot } from './utils/scope-pick';
 import { findCodexScopes } from './entities/entity-manager';
 import { t } from './i18n';
+import { renderScreenTitle, type ScreenTitleOpts } from './ui/top-bar';
 
 export const VIEW_TYPE_SOCIAL_MAPS = 'storygrid-social-maps-view';
 
@@ -37,6 +38,10 @@ export class SocialMapsView extends ItemView {
 	private treeCtrl!: StoryTreeController;
 	private tabEls: Partial<Record<SocialMapsTab, HTMLElement>> = {};
 	private bodyEl: HTMLElement | null = null;
+	/** Computer/tablet top bar: the book name, the slot for "Add a character", and the screen menu's options. */
+	private bookEl: HTMLElement | null = null;
+	private actionSlot: HTMLElement | null = null;
+	private barOpts: ScreenTitleOpts = { bookName: '' };
 
 	private refreshTimer: number | null = null;
 
@@ -73,11 +78,25 @@ export class SocialMapsView extends ItemView {
 	async onOpen(): Promise<void> {
 		this.contentEl.empty();
 		const root = this.contentEl.createDiv({ cls: 'sg-sm-root' });
-		this.buildTabs(root);
+		if (Platform.isPhone) {
+			this.buildTabs(root);
+		} else {
+			// Computer/tablet: one white top bar — screen name (opens the screen menu) ·
+			// book name · Story Tree / Connections Map switch · "Add a character" (tree only).
+			// Each tab's own tools stay on the line below.
+			root.addClass('sg-sm-root--bar');
+			const bar = root.createDiv({ cls: 'sg-sm-bar pv-bar' });
+			renderScreenTitle(bar, this.plugin, 'socialMaps', this.barOpts);
+			this.bookEl = bar.querySelector<HTMLElement>('.pv-bar-book');
+			this.buildTabs(bar);
+			bar.createDiv({ cls: 'pv-bar-spacer' });
+			this.actionSlot = bar.createDiv({ cls: 'pv-bar-actions' });
+		}
 		this.bodyEl = root.createDiv({ cls: 'sg-sm-body' });
 
-		this.mapCtrl = new RelGraphController(this.plugin, this.bodyEl, () => this.scopeRoot, (r) => { this.scopeRoot = r; });
-		this.treeCtrl = new StoryTreeController(this.plugin, this.bodyEl, () => this.scopeRoot, (r) => { this.scopeRoot = r; });
+		this.mapCtrl = new RelGraphController(this.plugin, this.bodyEl, () => this.scopeRoot, (r) => { this.scopeRoot = r; this.updateBar(); });
+		this.treeCtrl = new StoryTreeController(this.plugin, this.bodyEl, () => this.scopeRoot, (r) => { this.scopeRoot = r; this.updateBar(); });
+		this.treeCtrl.actionSlot = this.actionSlot;
 
 		// One shared, debounced listener for both tabs — only the currently
 		// mounted controller refreshes; the other catches up next time it mounts.
@@ -210,11 +229,20 @@ export class SocialMapsView extends ItemView {
 		// The tab being mounted turns this into the project it shows (see the scope setter in onOpen).
 		this.scopeRoot = this.explicitRoot ?? this.plugin.resolveActiveRoot();
 		(this.activeTab === 'map' ? this.mapCtrl : this.treeCtrl).mount();
+		this.updateBar();
 		// Remember the tab so the next "Open Social Maps" continues where the writer left off.
 		if (remember && this.plugin.settings.socialMapsLastTab !== this.activeTab) {
 			this.plugin.settings.socialMapsLastTab = this.activeTab;
 			void this.plugin.saveSettingsQuiet();
 		}
+	}
+
+	/** The top bar's book name and the story the Codex opens on follow the project on screen. */
+	private updateBar(): void {
+		this.barOpts.projectRoot = this.scopeRoot || undefined;
+		const name = findCodexScopes(this.app, this.plugin.settings).find((s) => s.rootPath === this.scopeRoot)?.name ?? '';
+		this.bookEl?.setText(name);
+		this.bookEl?.setAttribute('title', name);
 	}
 
 	/**

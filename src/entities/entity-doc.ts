@@ -39,6 +39,17 @@ export interface SchemaEntry {
 	 * in yet would vanish on reopen. The parser brings these back as empty fields.
 	 */
 	empty?: true;
+	/**
+	 * The kind's own field this one was renamed from (see
+	 * `CharacterField.builtIn`). Written only for a renamed built-in field, so
+	 * a sheet nobody renamed stays exactly as it was.
+	 */
+	builtIn?: string;
+}
+
+/** Does this field carry a link to a built-in field under another name? */
+function isRenamedBuiltIn(field: CharacterField): boolean {
+	return !!field.builtIn && field.builtIn !== field.label;
 }
 
 /**
@@ -57,7 +68,7 @@ function needsSchemaEntry(field: CharacterField, key: string, ambiguous: boolean
 	// Images live as body embeds, not under a frontmatter key, so their key is
 	// never worth recording.
 	const inferableKey = field.type === 'image' || (!ambiguous && key === slugForLabel(field.label));
-	return !inferableType || !inferableKey || !!field.config || !!field.category || !!field.prompt;
+	return !inferableType || !inferableKey || !!field.config || !!field.category || !!field.prompt || isRenamedBuiltIn(field);
 }
 
 /**
@@ -77,7 +88,7 @@ function needsSchemaEntry(field: CharacterField, key: string, ambiguous: boolean
  * byte-for-byte as before.
  */
 function isSpecDefaultWithSettings(kind: EntityKind, f: CharacterField): boolean {
-	if (f.category || f.prompt) return false;
+	if (f.category || f.prompt || isRenamedBuiltIn(f)) return false;
 	const def = getKindSpec(kind).defaultFields.find((d) => d.label === f.label);
 	return !!def?.config && def.type === f.type && JSON.stringify(def.config) === JSON.stringify(f.config ?? null);
 }
@@ -106,6 +117,7 @@ function schemaJson(kind: EntityKind, fields: CharacterField[], keys: string[], 
 		if (f.category) entry.category = f.category;
 		if (f.prompt) entry.prompt = f.prompt;
 		if (keptEmpty) entry.empty = true;
+		if (isRenamedBuiltIn(f)) entry.builtIn = f.builtIn;
 		entries.push(entry);
 	});
 	return entries.length === 0 ? null : JSON.stringify(entries);

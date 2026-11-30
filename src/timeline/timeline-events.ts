@@ -5,6 +5,7 @@ import { App, TFile } from 'obsidian';
 import { GREGORIAN_CALENDAR, parseStoryDate, storyDateToAbsoluteDay } from './calendar';
 import type { CalendarDef, StoryDate } from './timeline-data';
 import { EVENT_HOW_LONG } from '../entities/entity-kinds';
+import { builtInFrontmatterValue } from '../entities/entity-parse';
 
 /** 'era' = an Event sheet whose How Long is "An era": a soft band behind the timeline, never a badge or bar (see timeline-eras.ts). */
 export type TimelineEventKind = 'event' | 'era' | 'character-born' | 'character-died';
@@ -145,7 +146,7 @@ export function collectTimelineData(app: App, projectRoot: string, calendar: Cal
 		const fm = app.metadataCache.getFileCache(file)?.frontmatter;
 		if (!fm) continue;
 
-		const result = classifyEntity(fm['storygrid-type'], fm['date'], fm['born'], fm['died'], fm['end-date'], calendar, fm['how-long']);
+		const result = classifyEntity(fm['storygrid-type'], fm['date'], builtInFrontmatterValue(fm, 'Born'), builtInFrontmatterValue(fm, 'Died'), fm['end-date'], calendar, fm['how-long']);
 		switch (result.bucket) {
 			case 'dated-event':
 				if (result.era) eras.push({ id: `era:${file.path}`, notePath: file.path, name: file.basename, date: result.date, end: result.end, ongoing: result.ongoing, kind: 'era', file });

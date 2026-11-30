@@ -3,6 +3,7 @@ import type StorygridPlugin from './main';
 import { setPhosphorIcon } from './utils/icons';
 import { MODULES } from './modules';
 import { t } from './i18n';
+import { createLeafMark, appendWithWordmark } from './ui/brand-mark';
 import { loadSampleStory } from './sample/load-sample';
 import { SAMPLE_IMAGE_FILES } from './sample/saltmarch-data';
 
@@ -38,10 +39,9 @@ export class WelcomeView extends ItemView {
 
 		// ── Hero ──────────────────────────────────────────────────────────────
 		const hero = wrap.createDiv({ cls: 'sg-welcome-hero' });
-		const heroIconWrap = hero.createDiv({ cls: 'sg-welcome-hero-icon' });
-		setIcon(heroIconWrap, 'layout-grid');
+		createLeafMark(hero.createDiv({ cls: 'sg-welcome-hero-mark' }), 'sg-welcome-leaf', true);
 
-		hero.createEl('h1', { cls: 'sg-welcome-title', text: t('guide.hero.title') });
+		appendWithWordmark(hero.createEl('h1', { cls: 'sg-welcome-title' }), t('guide.hero.title'));
 		hero.createEl('p', { cls: 'sg-welcome-tagline', text: t('guide.hero.tagline') });
 
 		const ctaRow = hero.createDiv({ cls: 'sg-welcome-cta-row' });

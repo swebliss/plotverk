@@ -3,7 +3,7 @@ import type StorygridPlugin from '../main';
 import type { CharacterField } from '../grid-data';
 import type { SheetFormOptions, SheetSaveHandler } from '../modals/entity-sheet-form';
 import { EntityKind, getKindSpec } from './entity-kinds';
-import { mergeWithSpecDefaults, parseEntityDocument } from './entity-parse';
+import { parseEntityDocument, sheetFields } from './entity-parse';
 import { FieldSnapshot, UpdateEntitySheetOptions, updateEntitySheetFrom } from './entity-write';
 import { asksForRename, sheetNameTaken, sheetPathFor } from './sheet-rename';
 import { mergeSheetSave, OpenField } from './sheet-merge';
@@ -78,7 +78,7 @@ export async function prepareSheetEdit(plugin: StorygridPlugin, file: TFile, opt
 
 	const parsed = parseEntityDocument(content, file.basename);
 	const kind = parsed.kind ?? opts.fallbackKind;
-	const fields = mergeWithSpecDefaults(kind, parsed.fields, parsed.cleanSlate);
+	const fields = sheetFields(kind, parsed);
 	// The editor edits these field objects in place (labels included), so what
 	// was on disk has to be remembered now — the save diffs against it to know
 	// which fields the writer deleted, relabeled or changed.
@@ -96,11 +96,11 @@ export async function prepareSheetEdit(plugin: StorygridPlugin, file: TFile, opt
 			if (now === content) {
 				return {
 					kind, name: editorName, aliases: editorAliases, fields: savedFields, before,
-					entityId: parsed.entityId ?? undefined, staleKeys: parsed.ownedKeys, currentName: startName,
+					entityId: parsed.entityId ?? undefined, staleKeys: parsed.ownedKeys, currentName: startName, rememberOrder: true,
 				};
 			}
 			const disk = parseEntityDocument(now, file.basename);
-			const diskFields = mergeWithSpecDefaults(disk.kind ?? kind, disk.fields, disk.cleanSlate);
+			const diskFields = sheetFields(disk.kind ?? kind, disk);
 			const merged = mergeSheetSave(
 				{ name: startName, aliases: parsed.aliases, fields: openFields },
 				{ name: disk.name, aliases: disk.aliases, fields: diskFields },
@@ -115,6 +115,7 @@ export async function prepareSheetEdit(plugin: StorygridPlugin, file: TFile, opt
 				entityId: disk.entityId ?? parsed.entityId ?? undefined,
 				staleKeys: [...new Set([...parsed.ownedKeys, ...disk.ownedKeys])],
 				currentName: disk.name,
+				rememberOrder: true,
 			};
 		};
 

@@ -112,6 +112,13 @@ export interface CharacterField {
 	config?: FieldConfig;
 	/** Template category this field belongs to, for grouping in the sheet editor. Undefined = falls into the kind's spec sections / "More". */
 	category?: string;
+	/**
+	 * The kind's own field this one was renamed from (its English label, e.g.
+	 * "Role" for a field the writer renamed "Papel"). Keeps a renamed built-in
+	 * field in its place, its prompt and its job (the Gender that picks
+	 * niece/nephew words). Absent on every field that was never renamed.
+	 */
+	builtIn?: string;
 }
 
 export interface StorygridTemplate {
@@ -133,7 +140,7 @@ export interface ColorPalette {
 export interface CharacterFieldTemplate {
 	id: string;
 	name: string;
-	fields: Array<{ label: string; type: CharacterField['type']; prompt?: string; config?: FieldConfig; category?: string }>;
+	fields: Array<{ label: string; type: CharacterField['type']; prompt?: string; config?: FieldConfig; category?: string; builtIn?: string }>;
 	/** Ordered category list (title + optional icon) this template's fields group under. */
 	categories?: Array<{ title: string; icon?: string }>;
 }
@@ -364,6 +371,10 @@ export interface StorygridSettings {
 	entityStartMode: Partial<Record<string, StartMode>>;
 	/** "Make this my default": the template id per entry kind (`preset:…` / `saved:…`). Missing or deleted = guided fields. */
 	entityDefaultTemplate: Partial<Record<string, string>>;
+	/** Codex Table view: the columns each kind shows, in order (ids from entities/codex-table.ts). Missing kind = the usual columns. */
+	codexTableColumns: Partial<Record<string, string[]>>;
+	/** Codex Table view: widths the writer dragged, per kind, per column id ('name' = the name column), in px. Missing = fitted to the content. */
+	codexTableWidths: Partial<Record<string, Record<string, number>>>;
 	/** Legacy single workflow — migrated into compileWorkflows on load, then cleared. */
 	compileWorkflow?: unknown;
 	/** Named compile workflows (Longform-style). Created lazily. */

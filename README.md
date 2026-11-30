@@ -8,7 +8,7 @@ All pictures show *Saltmarch*, the sample story.
 
 **Plot Grid:** A beautiful outline of your storyline in one clear grid screen.
 
-![Plot grid with scene cards](screenshots/plot-grid.png)
+![Plot Grid with scene cards](screenshots/plot-grid.png)
 
 **Story Codex:** Create your world. Every character, place, object and faction in one searchable connected database.
 
@@ -16,7 +16,7 @@ All pictures show *Saltmarch*, the sample story.
 
 **Writing:** Write distraction-free in a focused typewriter mode.
 
-![Writers Panel and typewriter writing](screenshots/typewriter.png)
+![Writing Desk and typewriter writing](screenshots/typewriter.png)
 
 **Family tree:** Automatically drawn from the relationships in your Codex character pages.
 
@@ -30,9 +30,9 @@ All pictures show *Saltmarch*, the sample story.
 
 ![Timeline with eras and events](screenshots/timeline.png)
 
-**Dashboard:** Keep track of your writing goals and work progress across the whole project.
+**Overview:** Keep track of your writing goals and work progress across the whole project.
 
-![Project dashboard](screenshots/dashboard.png)
+![Project Overview](screenshots/dashboard.png)
 
 ## Hi from Emma
 
@@ -58,7 +58,7 @@ Plotverk is built from modules, and you only have to pick the ones you need. Not
 - **The Plot Grid.** Think of index cards on a wall, just tidier. It helps you plan and track all the parts of your story and you decide what the rows and columns stand for. A column or row can be acts and chapters, or character arcs and plotlines. Your whole book and series overview on one screen.
 - **Scene cards.** You can link each scene to its own card. Jot down what happens, who's in it and how far along it is, then drag it to wherever it belongs. Link the card to the scene you're writing, and its first lines show up right on the card, so your plan never drifts away from your draft.
 - **The Codex.** A home for your world & everything you invent. Every character, place, faction and magic system gets its own page and everything is automatically connected to the other modules you use. Use Plotverk's helpful pre-made templates with good questions to answer, or create a custom blank sheet or template to save for later use.
-- **Dashboard & Progress Helper.** Keep track of your writing goals and task list, get a clear overview of your drafts, run writing sprints and see whether your characters are getting a balanced and fair share of the story and more.
+- **Overview & Progress Helper.** Keep track of your writing goals and task list, get a clear overview of your drafts, run writing sprints and see whether your characters are getting a balanced and fair share of the story and more.
 - **Relationship Connections Map.** Watch your world cast come together on a relationship map of who loves, hates, serves or betrays whom. Add your own types of relationships once and it appears on both characters' pages. The map is drawn automatically from the relationships you add in your Codex character pages.
 - **Family tree view.** View your characters or factions in clear family trees connected to your Codex. What you change in your Codex shows up in the tree for an easy overview of your world.
 - **Timeline.** Create a timeline of your story and world's history using your own color choices and icons and watch it grow with your Codex.
@@ -80,8 +80,8 @@ The Codex:
 Social Maps:
 - Make your own relationship types for your social maps in the settings, with your own colors and looks.
 
-Dashboard:
-- Never feel overwhelmed. Rearrange or hide the panels on your Dashboard, so it shows only what you truly care about.
+Overview:
+- Never feel overwhelmed. Rearrange or hide the panels on your Overview, so it shows only what you truly care about.
 
 ## Easy Demo to help you understand how the app works from day one
 

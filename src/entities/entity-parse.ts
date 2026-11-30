@@ -1,6 +1,6 @@
 import { CharacterField, generateId } from '../grid-data';
-import { ERA_SHEET, EVENT_HOW_LONG, EntityFieldSpec, EntityKind, getKindSpec, hasKind } from './entity-kinds';
-import { FIELD_TYPES, SETUP_FRONTMATTER_KEYS, FieldType, decodeValue, defaultValueForType, formatFieldValue, slugForLabel, splitFlowItems, unquoteYaml, yamlQuote } from './field-types';
+import { ERA_SHEET, EVENT_HOW_LONG, EntityFieldSpec, EntityKind, builtInLabelOf, getKindSpec, hasKind, kindFieldLabels } from './entity-kinds';
+import { FIELD_ORDER_KEY, FIELD_TYPES, SETUP_FRONTMATTER_KEYS, FieldType, decodeValue, defaultValueForType, formatFieldValue, slugForLabel, splitFlowItems, unquoteYaml, yamlQuote } from './field-types';
 import { SchemaEntry } from './entity-doc';
 import { parseBody } from './entity-body';
 import { START_MODE_KEY, cleanSlateFieldSpecs, isCleanSlateValue } from './start-mode';
@@ -49,6 +49,12 @@ export interface ParsedEntity {
 	 * the marker is never a field and never in `ownedKeys`.
 	 */
 	cleanSlate: boolean;
+	/**
+	 * The writer's own field order (`storygrid-order`), when the sheet stores
+	 * one; `sheetFields` applies it. Like `storygrid-parent`, never a field and
+	 * never in `ownedKeys`: only the order step of a save writes or removes it.
+	 */
+	fieldOrder: string[] | null;
 }
 
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
@@ -306,7 +312,7 @@ function prettifyKey(key: string): string {
  * a label the slug function cannot reproduce — a Japanese or emoji label that
  * slugs to a hash, or the second of two labels that slug the same.
  */
-function parseSchema(raw: string | undefined): { byLabel: Map<string, SchemaEntry>; byKey: Map<string, SchemaEntry> } {
+export function parseSchema(raw: string | undefined): { byLabel: Map<string, SchemaEntry>; byKey: Map<string, SchemaEntry> } {
 	const byLabel = new Map<string, SchemaEntry>();
 	const byKey = new Map<string, SchemaEntry>();
 	if (!raw) return { byLabel, byKey };
@@ -315,6 +321,8 @@ function parseSchema(raw: string | undefined): { byLabel: Map<string, SchemaEntr
 		if (Array.isArray(entries)) {
 			for (const e of entries) {
 				if (!e || typeof e.label !== 'string') continue;
+				// A hand-edited link that is not a name is no link.
+				if (e.builtIn !== undefined && (typeof e.builtIn !== 'string' || !e.builtIn.trim() || e.builtIn === e.label)) delete e.builtIn;
 				byLabel.set(e.label, e);
 				// Sheets written before the sidecar carried keys fall back to
 				// recomputing the slug — which is what wrote them at the time.
@@ -325,6 +333,34 @@ function parseSchema(raw: string | undefined): { byLabel: Map<string, SchemaEntr
 		// Hand-edited or corrupted — fall back to the plain-YAML heuristics below.
 	}
 	return { byLabel, byKey };
+}
+
+/**
+ * The value of one of the kind's own fields straight from a sheet's
+ * frontmatter (Obsidian's parsed object), under whatever name the writer gave
+ * it: the field's own key first, then the key of a field renamed from it
+ * ("Nascimento", renamed from Born). For readers that never parse the whole
+ * sheet — the Timeline's dates, the Codex card's Role and Age.
+ */
+export function builtInFrontmatterValue(fm: Record<string, unknown> | null | undefined, label: string): unknown {
+	if (!fm) return undefined;
+	const own = fm[slugForLabel(label)];
+	if (own !== undefined && own !== null && own !== '') return own;
+	const raw = fm['storygrid-schema'];
+	if (typeof raw !== 'string' || !raw.includes('builtIn')) return own;
+	for (const entry of parseSchema(raw).byKey.entries()) {
+		const [key, e] = entry;
+		if (e.builtIn === label && fm[key] !== undefined) return fm[key];
+	}
+	return own;
+}
+
+/** The stored field order: a list of field names (flow or block form), or null. */
+function readFieldOrder(fmEntries: Array<{ key: string; value: string }>): string[] | null {
+	const raw = fmEntries.find((e) => e.key === FIELD_ORDER_KEY)?.value.trim() ?? '';
+	if (!raw.startsWith('[') || !raw.endsWith(']')) return null;
+	const order = splitFlowItems(raw.slice(1, -1)).map((item) => unquoteYaml(item)).filter((l) => l.trim() !== '');
+	return order.length > 0 ? order : null;
 }
 
 export function parseEntityDocument(content: string, fileBasename: string): ParsedEntity {
@@ -440,7 +476,7 @@ export function parseEntityDocument(content: string, fileBasename: string): Pars
 		// rewrite nor delete them.
 		if (
 			entry.key === 'cssclasses' || entry.key === 'tags' || entry.key === 'position' ||
-			entry.key === 'storygrid-parent' || entry.key === START_MODE_KEY ||
+			entry.key === 'storygrid-parent' || entry.key === START_MODE_KEY || entry.key === FIELD_ORDER_KEY ||
 			(SETUP_FRONTMATTER_KEYS as readonly string[]).includes(entry.key)
 		) continue;
 		const reserved =
@@ -471,6 +507,7 @@ export function parseEntityDocument(content: string, fileBasename: string): Pars
 		if (schema?.config) field.config = schema.config;
 		if (schema?.category) field.category = schema.category;
 		if (schema?.prompt) field.prompt = schema.prompt;
+		if (schema?.builtIn) field.builtIn = schema.builtIn;
 		fields.push(field);
 	}
 
@@ -498,6 +535,7 @@ export function parseEntityDocument(content: string, fileBasename: string): Pars
 		if (schema?.config) field.config = schema.config;
 		if (schema?.category) field.category = schema.category;
 		if (schema?.prompt) field.prompt = schema.prompt;
+		if (schema?.builtIn) field.builtIn = schema.builtIn;
 		fields.push(field);
 	}
 
@@ -528,6 +566,7 @@ export function parseEntityDocument(content: string, fileBasename: string): Pars
 		if (entry.config) field.config = entry.config;
 		if (entry.category) field.category = entry.category;
 		if (entry.prompt) field.prompt = entry.prompt;
+		if (entry.builtIn) field.builtIn = entry.builtIn;
 		fields.push(field);
 		present.add(entry.label);
 	}
@@ -539,7 +578,7 @@ export function parseEntityDocument(content: string, fileBasename: string): Pars
 	const startEntry = fmEntries.find((e) => e.key === START_MODE_KEY);
 	const cleanSlate = !!startEntry && isCleanSlateValue(unquoteYaml(startEntry.value));
 
-	return { kind, name, fields, entityId, aliases, ownedKeys, cleanSlate };
+	return { kind, name, fields, entityId, aliases, ownedKeys, cleanSlate, fieldOrder: readFieldOrder(fmEntries) };
 }
 
 /**
@@ -553,20 +592,6 @@ export function parseEntityDocument(content: string, fileBasename: string): Pars
  * only repairs away from that 'text' fallback, never overrides a type the
  * parser was actually sure of.
  */
-/** Every label the kind itself defines: template, presets, extra sets and clean slate. */
-function kindFieldLabels(kind: EntityKind): Set<string> {
-	const spec = getKindSpec(kind);
-	return new Set(
-		[
-			...spec.defaultFields,
-			...(spec.presets ?? []).flatMap((p) => p.fields),
-			...(spec.extraFieldSets ?? []).flat(),
-			...(spec.cleanSlateFields ?? []),
-			...(kind === 'event' ? ERA_SHEET.cleanSlateFields : []),
-		].map((d) => d.label)
-	);
-}
-
 /**
  * Labels of the empty fields a save must remember explicitly. An empty field
  * writes no value, so it comes back on reopen only if the kind's own field set
@@ -613,21 +638,22 @@ export function mergeWithSpecDefaults(kind: EntityKind | null, fields: Character
 			[...(spec.presets ?? []).flatMap((p) => p.fields), ...(spec.extraFieldSets ?? []).flat(), ...spec.defaultFields].map((d) => [norm(d.label), d] as const)
 		);
 		const out = fields.map((f) => {
-			const def = known.get(norm(f.label));
+			const def = known.get(norm(builtInLabelOf(f)));
 			// A capitals-only match is left as the writer made it (see below).
-			return def && def.label === f.label ? repairFromSpec(f, def) : f;
+			return def && def.label === builtInLabelOf(f) ? repairFromSpec(f, def) : f;
 		});
 		// A clean-slate era keeps the era's own few (its Color too, even while empty).
-		const isEra = kind === 'event' && fields.some((f) => f.label === 'How Long' && f.value.trim().toLowerCase() === EVENT_HOW_LONG.era.toLowerCase());
+		const isEra = kind === 'event' && fields.some((f) => builtInLabelOf(f) === 'How Long' && f.value.trim().toLowerCase() === EVENT_HOW_LONG.era.toLowerCase());
 		for (const def of isEra ? ERA_SHEET.cleanSlateFields : cleanSlateFieldSpecs(kind)) {
-			if (!out.some((f) => norm(f.label) === norm(def.label))) out.push(blankFromSpec(def));
+			if (!out.some((f) => norm(builtInLabelOf(f)) === norm(def.label))) out.push(blankFromSpec(def));
 		}
 		return out;
 	}
 
 	// Merge against whichever field set fits best — the defaults or a preset —
 	// so a "Magic System" sheet doesn't sprout the generic system fields.
-	const labels = new Set(fields.map((f) => norm(f.label)));
+	// A renamed built-in field counts as the field it came from ("Papel" is the Role).
+	const labels = new Set(fields.map((f) => norm(builtInLabelOf(f))));
 	let bestSet = spec.defaultFields;
 	let bestScore = spec.defaultFields.filter((d) => labels.has(norm(d.label))).length;
 	for (const set of [...(spec.presets ?? []).map((p) => p.fields), ...(spec.extraFieldSets ?? [])]) {
@@ -644,9 +670,9 @@ export function mergeWithSpecDefaults(kind: EntityKind | null, fields: Character
 		// A capitals-only match takes the kind's slot as it is: only a field of
 		// the same sort (one line, or long text) and with its own type kept, so a
 		// hand-made one-line row never turns into a second, long-text copy.
-		const exact = remaining.findIndex((f) => f.label === def.label);
+		const exact = remaining.findIndex((f) => builtInLabelOf(f) === def.label);
 		const loose = exact >= 0 ? -1 : remaining.findIndex((f) =>
-			f.type !== 'image' && norm(f.label) === norm(def.label) && isLongText(f.type) === isLongText(def.type));
+			f.type !== 'image' && !f.builtIn && norm(f.label) === norm(def.label) && isLongText(f.type) === isLongText(def.type));
 		if (exact >= 0) {
 			out.push(repairFromSpec(remaining.splice(exact, 1)[0], def));
 		} else if (loose >= 0) {
@@ -662,6 +688,66 @@ export function mergeWithSpecDefaults(kind: EntityKind | null, fields: Character
 
 const isLongText = (type: string) => type === 'textarea' || type === 'list' || type === 'table';
 
+/** Field names in order, pictures aside (they sit in the rail, not in the field list). */
+function orderedLabels(fields: readonly CharacterField[]): string[] {
+	return fields.filter((f) => f.type !== 'image').map((f) => f.label);
+}
+
+/**
+ * Put fields in the writer's stored order. Only the fields the order names
+ * move, and only among their own places: a field it does not name (one added
+ * since, a picture) keeps its place. A name no longer on the sheet is skipped;
+ * a name used twice matches its fields one by one.
+ */
+export function applyFieldOrder(fields: CharacterField[], order: readonly string[] | null): CharacterField[] {
+	if (!order || order.length === 0) return fields;
+	const used = new Set<CharacterField>();
+	const ordered: CharacterField[] = [];
+	for (const label of order) {
+		const f = fields.find((x) => x.type !== 'image' && !used.has(x) && x.label === label);
+		if (!f) continue;
+		used.add(f);
+		ordered.push(f);
+	}
+	let next = 0;
+	return fields.map((f) => (used.has(f) ? ordered[next++] : f));
+}
+
+/** The fields the sheet editor and the Codex show for a parsed sheet: the kind's own refilled, in the writer's order. */
+export function sheetFields(kind: EntityKind | null, parsed: ParsedEntity): CharacterField[] {
+	return applyFieldOrder(mergeWithSpecDefaults(kind, parsed.fields, parsed.cleanSlate), parsed.fieldOrder);
+}
+
+/** The names of `a` that `b` has too (each as many times as `b` has it), in `a`'s order. */
+function sharedLabels(a: readonly string[], b: readonly string[]): string[] {
+	const left = new Map<string, number>();
+	for (const l of b) left.set(l, (left.get(l) ?? 0) + 1);
+	return a.filter((l) => {
+		const n = left.get(l) ?? 0;
+		if (n === 0) return false;
+		left.set(l, n - 1);
+		return true;
+	});
+}
+
+/**
+ * The field order a just-saved sheet must store, or null when it needs none.
+ * `content` is the sheet as written; `fields` is the writer's list. When
+ * reopening the sheet without a stored order already gives the writer's order,
+ * nothing is stored — so a sheet nobody rearranged is written exactly as
+ * before. Otherwise (a field moved, a group mixing one-line and long fields)
+ * every field name, in the writer's order.
+ */
+export function fieldOrderToStore(content: string, fileBasename: string, kind: EntityKind, fields: readonly CharacterField[]): string[] | null {
+	const parsed = parseEntityDocument(content, fileBasename);
+	const natural = orderedLabels(mergeWithSpecDefaults(kind, parsed.fields, parsed.cleanSlate));
+	const mine = orderedLabels(fields);
+	const a = sharedLabels(mine, natural);
+	const b = sharedLabels(natural, mine);
+	if (a.length === b.length && a.every((l, i) => l === b[i])) return null;
+	return mine;
+}
+
 /** A parsed field that shares a label with a kind field, with the type and settings the parser could not infer put back. */
 function repairFromSpec(found: CharacterField, def: EntityFieldSpec): CharacterField {
 	// A same-named field the writer made themselves, holding a value the spec's
@@ -670,7 +756,8 @@ function repairFromSpec(found: CharacterField, def: EntityFieldSpec): CharacterF
 	const options = def.config?.options;
 	if (options && found.value.trim() && !options.includes(found.value.trim())) return found;
 	// The parser falls back to 'text' when it has no schema info; trust the spec's type in that case only.
-	const type = found.type === 'text' && def.type !== 'text' ? def.type : found.type;
+	// A field linked to the built-in (renamed or connected) always has its type stored: it is the writer's.
+	const type = !found.builtIn && found.type === 'text' && def.type !== 'text' ? def.type : found.type;
 	// Settings (a dropdown's choices) come from the spec when the sheet stored none.
 	const config = found.config ?? (def.config ? { ...def.config } : undefined);
 	return { ...found, type, ...(config ? { config } : {}) };

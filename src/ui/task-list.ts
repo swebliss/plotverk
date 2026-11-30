@@ -129,7 +129,8 @@ export class TaskListController {
 			};
 			taskInput.addEventListener('keydown', (e) => {
 				if (e.key === 'Enter') commit();
-				if (e.key === 'Escape') { this._showTodoInput = false; rerender(); }
+				// Escape keeps what was typed (never lose the writer's words); an empty box just closes.
+				if (e.key === 'Escape') commit();
 			});
 			taskInput.addEventListener('blur', () => {
 				window.setTimeout(() => { if (this._showTodoInput) commit(); }, 150);
@@ -691,7 +692,8 @@ export class TaskListController {
 				};
 				subInput.addEventListener('keydown', (e) => {
 					if (e.key === 'Enter') commitSub();
-					if (e.key === 'Escape') { this._focusSubtaskFor = null; rerender(); }
+					// Escape keeps what was typed; an empty box just closes.
+					if (e.key === 'Escape') commitSub();
 				});
 				subInput.addEventListener('blur', () => {
 					window.setTimeout(() => { if (this._focusSubtaskFor === todo.id) commitSub(); }, 150);

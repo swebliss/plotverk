@@ -189,12 +189,18 @@ export function defaultValueForType(type: FieldType, config?: FieldConfig): stri
 export const SETUP_FRONTMATTER_KEYS = ['storygrid-marks', 'storygrid-linked-ids', 'storygrid-pays-off', 'storygrid-let-go'] as const;
 
 /**
+ * The writer's own field order on a sheet (field names, in order), written
+ * only when a reopen would not give that order by itself. Never a field.
+ */
+export const FIELD_ORDER_KEY = 'storygrid-order';
+
+/**
  * Every frontmatter key Plotverk keeps for itself — never a field, never a
  * fact on a Codex card. The one list the parser, the fact reader and the
  * reserved-slug check all use.
  */
 export const PLOTVERK_INTERNAL_KEYS: ReadonlySet<string> = new Set([
-	'storygrid-type', 'storygrid-id', 'storygrid-parent', 'storygrid-schema', 'storygrid-start',
+	'storygrid-type', 'storygrid-id', 'storygrid-parent', 'storygrid-schema', 'storygrid-start', FIELD_ORDER_KEY,
 	...SETUP_FRONTMATTER_KEYS,
 ]);
 

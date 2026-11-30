@@ -10,6 +10,8 @@
  */
 
 import { setStaticMarkup } from '../utils/dom-html';
+import { BUILT_IN_PALETTE_IDS } from '../utils/palettes';
+import { t } from '../i18n';
 
 let _recentColors: string[] = [];
 const MAX_RECENT = 8;
@@ -164,7 +166,21 @@ function div(cls: string, parent?: HTMLElement, text?: string): HTMLDivElement {
 	return el('div', cls, parent, text);
 }
 
-const PALETTE_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>';
+const CARET_ICON = '<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3.5l3 3 3-3"/></svg>';
+
+/** Swatches shown in the palette preview row of the drop-down. */
+const MENU_PREVIEW_COUNT = 8;
+
+function isGradientColor(c: string): boolean {
+	return typeof c === 'string' && c.includes('gradient(');
+}
+
+/** A palette counts as a gradient palette when most of its colours are gradients. */
+function isGradientPalette(p: { colors: string[] }): boolean {
+	const colors = p.colors ?? [];
+	if (colors.length === 0) return false;
+	return colors.filter(isGradientColor).length * 2 > colors.length;
+}
 
 const SOLID_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="currentColor"/></svg>';
 const GRAD_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M8 2a6 6 0 0 0 0 12z" fill="currentColor" fill-opacity="0.3"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg>';
@@ -225,9 +241,13 @@ export class InlineColorPicker {
 	private _dot!: HTMLElement;
 	private _hexInput!: HTMLInputElement;
 	private _palMenu!: HTMLElement;
-	private _palGridSection!: HTMLElement;
-	private _palGridName!: HTMLElement;
+	private _palNameBtn!: HTMLButtonElement;
+	private _palNameText!: HTMLElement;
+	private _colorName!: HTMLElement;
 	private _palGrid!: HTMLElement;
+	private _showAllBtn!: HTMLButtonElement;
+	private _showAll = false;
+	private _activePal: CreatedPalette | undefined;
 	private _savedGrid!: HTMLElement;
 	private _saveAsBtn!: HTMLButtonElement;
 
@@ -273,29 +293,65 @@ export class InlineColorPicker {
 	private _build(): void {
 		this._el.classList.add('sg-cpick');
 
+		// Three parts, top to bottom: ready-made palette, mix your own, saved colors.
+		const palZone = div('sg-cpick-zone sg-cpick-zone--pal', this._el);
+		const mixZone = div('sg-cpick-zone sg-cpick-zone--mix', this._el);
+		const savedZone = div('sg-cpick-zone sg-cpick-zone--saved', this._el);
+
+		// Palette head: the palette's name is the button that opens the list;
+		// the chosen colour's name (gradients have names) sits beside it.
+		const palHead = div('sg-cpick-pal-head', palZone);
+		this._palNameBtn = el('button', 'sg-cpick-pal-name', palHead);
+		this._palNameBtn.type = 'button';
+		this._palNameBtn.title = t('colorPicker.palette.openHint');
+		this._palNameBtn.setAttribute('aria-expanded', 'false');
+		this._palNameText = el('span', 'sg-cpick-pal-name-text', this._palNameBtn, '');
+		const caret = el('span', 'sg-cpick-pal-caret', this._palNameBtn);
+		setStaticMarkup(caret, CARET_ICON);
+		this._palNameBtn.addEventListener('click', (e) => {
+			e.stopPropagation();
+			this._togglePalMenu();
+		});
+		this._colorName = el('span', 'sg-cpick-color-name', palHead, '');
+
+		// Palette list (in-flow, grouped: Your palettes / Colors / Gradients)
+		this._palMenu = div('sg-cpick-pal-menu sg-cpick-collapsed', palZone);
+
+		// Swatches of the open palette: two rows, the rest behind "Show all"
+		this._palGrid = div('sg-cpick-palgrid', palZone);
+		this._showAllBtn = el('button', 'sg-cpick-text-btn sg-cpick-text-btn--muted sg-cpick-show-all', palZone);
+		this._showAllBtn.type = 'button';
+		this._showAllBtn.addEventListener('click', () => {
+			this._showAll = !this._showAll;
+			const active = this._resolveActivePalette();
+			if (active) this._renderPaletteGrid(active);
+		});
+
 		// Mode tabs: Solid | Gradient
-		const tabs = div('sg-cpick-tabs', this._el);
+		const tabs = div('sg-cpick-tabs', mixZone);
 		this._tabSolid = el('button', 'sg-cpick-tab', tabs);
 		this._tabSolid.type = 'button';
-		setStaticMarkup(this._tabSolid, SOLID_ICON + '<span>Solid</span>');
+		setStaticMarkup(this._tabSolid, SOLID_ICON);
+		el('span', '', this._tabSolid, t('colorPicker.mode.solid'));
 		this._tabSolid.addEventListener('click', () => this._setMode('solid', true));
 		this._tabGrad = el('button', 'sg-cpick-tab', tabs);
 		this._tabGrad.type = 'button';
-		setStaticMarkup(this._tabGrad, GRAD_ICON + '<span>Gradient</span>');
+		setStaticMarkup(this._tabGrad, GRAD_ICON);
+		el('span', '', this._tabGrad, t('colorPicker.mode.gradient'));
 		this._tabGrad.addEventListener('click', () => this._setMode('gradient', true));
 
 		// Gradient panel: live preview bar with two stops + angle
-		this._gradPanel = div('sg-cpick-grad sg-cpick-collapsible', this._el);
+		this._gradPanel = div('sg-cpick-grad sg-cpick-collapsible', mixZone);
 		this._gradPreview = div('sg-cpick-grad-preview', this._gradPanel);
 		[0, 1].forEach((i) => {
 			const st = el('button', 'sg-cpick-stop', this._gradPreview);
 			st.type = 'button';
-			st.title = i === 0 ? 'Start color' : 'End color';
+			st.title = i === 0 ? t('colorPicker.gradient.start') : t('colorPicker.gradient.end');
 			st.addEventListener('click', (e) => { e.stopPropagation(); this._selectStop(i); });
 			this._stopEls[i] = st;
 		});
 		const angleRow = div('sg-cpick-angle-row', this._gradPanel);
-		el('span', 'sg-cpick-mini-label', angleRow, 'Angle');
+		el('span', 'sg-cpick-mini-label', angleRow, t('colorPicker.gradient.angle'));
 		this._angleInput = el('input', 'sg-cpick-angle', angleRow);
 		this._angleInput.type = 'range';
 		this._angleInput.min = '0';
@@ -311,7 +367,7 @@ export class InlineColorPicker {
 		this._angleLabel = el('span', 'sg-cpick-angle-val', angleRow, `${this._angle}°`);
 
 		// Saturation / value square (edits the solid color, or the active gradient stop)
-		this._sv = div('sg-cpick-sv', this._el);
+		this._sv = div('sg-cpick-sv', mixZone);
 		this._svThumb = div('sg-cpick-sv-thumb', this._sv);
 		this._attachDrag(this._sv, (x, y, rect) => {
 			this._s = clamp((x - rect.left) / rect.width, 0, 1);
@@ -320,24 +376,22 @@ export class InlineColorPicker {
 		});
 
 		// Hue slider
-		const hue = div('sg-cpick-hue', this._el);
+		const hue = div('sg-cpick-hue', mixZone);
 		this._hueThumb = div('sg-cpick-hue-thumb', hue);
 		this._attachDrag(hue, (x, _y, rect) => {
 			this._h = clamp((x - rect.left) / rect.width, 0, 1) * 360;
 			this._commitHsv();
 		});
 
-		const controls = div('sg-cpick-controls', this._el);
-
-		// Hex row: preview dot + hex input + palette icon
-		const hexRow = div('sg-cpick-hex-row', controls);
+		// Hex row: preview dot + hex input
+		const hexRow = div('sg-cpick-hex-row', mixZone);
 		this._dot = div('sg-cpick-dot', hexRow);
 
 		this._hexInput = el('input', 'sg-cpick-hex', hexRow);
 		this._hexInput.type = 'text';
 		this._hexInput.spellcheck = false;
 		this._hexInput.maxLength = 7;
-		this._hexInput.setAttribute('aria-label', 'Hex color');
+		this._hexInput.setAttribute('aria-label', t('colorPicker.hexAria'));
 		this._hexInput.addEventListener('input', () => {
 			let v = this._hexInput.value.trim();
 			if (v && !v.startsWith('#')) v = '#' + v;
@@ -348,31 +402,14 @@ export class InlineColorPicker {
 			}
 		});
 
-		const palBtn = el('button', 'sg-cpick-pal-btn', hexRow);
-		palBtn.type = 'button';
-		palBtn.title = 'Pick from saved palettes';
-		setStaticMarkup(palBtn, PALETTE_ICON);
-		palBtn.addEventListener('click', (e) => {
-			e.stopPropagation();
-			this._togglePalMenu();
-		});
-
-		// Palette name dropdown (collapsed list of palette names)
-		this._palMenu = div('sg-cpick-pal-menu sg-cpick-collapsed', controls);
-
-		// Active palette grid in the body (≤ 2 rows, smooth elongation)
-		this._palGridSection = div('sg-cpick-palgrid-section sg-cpick-collapsible', controls);
-		const pgHdr = div('sg-cpick-palgrid-hdr', this._palGridSection);
-		this._palGridName = el('span', 'sg-cpick-mini-label', pgHdr, '');
-		this._palGrid = div('sg-cpick-palgrid', this._palGridSection);
-
 		// Saved colors header (minimal text actions) + grid
-		const savedHdr = div('sg-cpick-saved-hdr', controls);
-		el('span', 'sg-cpick-saved-label', savedHdr, 'Saved colors');
+		const savedHdr = div('sg-cpick-saved-hdr', savedZone);
+		el('span', 'sg-cpick-saved-label', savedHdr, t('colorPicker.saved.title'));
 		const savedActions = div('sg-cpick-saved-actions', savedHdr);
 		const addBtn = el('button', 'sg-cpick-text-btn', savedActions);
 		addBtn.type = 'button';
-		setStaticMarkup(addBtn, '<span class="sg-cpick-plus">+</span> Add');
+		el('span', 'sg-cpick-plus', addBtn, '+');
+		addBtn.append(' ' + t('colorPicker.saved.add'));
 		addBtn.addEventListener('click', () => {
 			if (this._saved.includes(this._value)) { this._flash(this._value); return; }
 			this._saved = [this._value, ...this._saved].slice(0, 32);
@@ -382,12 +419,12 @@ export class InlineColorPicker {
 		});
 		this._saveAsBtn = el('button', 'sg-cpick-text-btn sg-cpick-text-btn--muted', savedActions);
 		this._saveAsBtn.type = 'button';
-		this._saveAsBtn.textContent = 'Save as palette';
-		this._saveAsBtn.title = 'Turn your saved colors into a reusable palette';
+		this._saveAsBtn.textContent = t('colorPicker.saved.saveAsPalette');
+		this._saveAsBtn.title = t('colorPicker.saved.saveAsPaletteHint');
 		this._saveAsBtn.addEventListener('click', () => this._saveAsPalette());
 		if (!this._opts.onCreatePalette) this._saveAsBtn.hide();
 
-		this._savedGrid = div('sg-cpick-saved-grid', controls);
+		this._savedGrid = div('sg-cpick-saved-grid', savedZone);
 		this._renderSaved();
 	}
 
@@ -395,17 +432,14 @@ export class InlineColorPicker {
 	private _initialRender(): void {
 		this._applyModeUI();
 		this._setCollapsed(this._gradPanel, this._mode !== 'gradient', false);
-		const active = this._resolveActivePalette();
-		if (active) {
-			this._renderPaletteGrid(active);
-			this._setCollapsed(this._palGridSection, false, false);
-		} else {
-			this._setCollapsed(this._palGridSection, true, false);
-		}
+		this._renderPaletteGrid(this._resolveActivePalette());
 		this._syncUI();
 	}
 
 	private _resolveActivePalette(): CreatedPalette | undefined {
+		// A palette just made with "Save as palette" may not be in the list
+		// this picker was opened with, so the one on screen wins.
+		if (this._activePal && this._activePal.id === this._activePaletteId) return this._activePal;
 		const palettes = this._opts.palettes ?? [];
 		return palettes.find((p) => p.id === this._activePaletteId) ?? palettes[0];
 	}
@@ -512,6 +546,8 @@ export class InlineColorPicker {
 		this._el.querySelectorAll<HTMLElement>('.sg-cpick-chip').forEach((c) => {
 			if (c.dataset.color === this._value) c.classList.add('sg-cpick-chip--active');
 		});
+		// Named colours (the gradients have names) show their name beside the palette name.
+		this._colorName.textContent = GRADIENT_NAMES[this._value] ?? '';
 	}
 
 	// ── Chips / saved colors ─────────────────────────────────────────────────────
@@ -537,7 +573,7 @@ export class InlineColorPicker {
 	private _renderSaved(): void {
 		this._savedGrid.replaceChildren();
 		if (this._saved.length === 0) {
-			div('sg-cpick-saved-empty', this._savedGrid, 'Tap + Add to keep colors you reuse');
+			div('sg-cpick-saved-empty', this._savedGrid, t('colorPicker.saved.empty'));
 		} else {
 			this._saved.forEach((c) => this._chip(this._savedGrid, c, true, () => this._applyRaw(c)));
 		}
@@ -555,8 +591,10 @@ export class InlineColorPicker {
 	/** How many swatches fit across two rows (becomes the palette size cap). */
 	private _fitCount(): number {
 		const w = this._palGrid?.clientWidth || this._savedGrid?.clientWidth || 0;
-		const per = 24 + 7; // chip width + gap
-		const cols = w > 0 ? Math.max(1, Math.floor((w + 7) / per)) : 7;
+		const per = 24 + 8; // chip width + gap
+		// Before the picker is on screen its width reads 0: the floating picker
+		// is built for exactly eight swatches a row.
+		const cols = w > 0 ? Math.max(1, Math.floor((w + 8) / per)) : 8;
 		return cols * 2;
 	}
 
@@ -565,19 +603,35 @@ export class InlineColorPicker {
 		const colors = this._saved.slice(0, this._fitCount());
 		const pal = this._opts.onCreatePalette(colors);
 		if (pal) {
+			this._showAll = false;
 			this._renderPaletteGrid(pal);
-			this._setCollapsed(this._palGridSection, false, true);
 		}
 	}
 
 	// ── Active palette grid (body) ────────────────────────────────────────────────
-	private _renderPaletteGrid(p: CreatedPalette): void {
-		this._activePaletteId = p.id;
-		this._palGridName.textContent = p.name;
+	private _renderPaletteGrid(p: CreatedPalette | undefined): void {
 		this._palGrid.replaceChildren();
-		(p.colors ?? []).slice(0, this._fitCount()).forEach((c) =>
+		if (!p) {
+			this._activePal = undefined;
+			this._palNameText.textContent = t('colorPicker.palette.fallbackName');
+			this._showAllBtn.hide();
+			return;
+		}
+		this._activePal = p;
+		this._activePaletteId = p.id;
+		this._palNameText.textContent = p.name;
+		const colors = p.colors ?? [];
+		const cap = this._fitCount();
+		(this._showAll ? colors : colors.slice(0, cap)).forEach((c) =>
 			this._chip(this._palGrid, c, false, () => this._applyRaw(c))
 		);
+		// Long palettes (the built-in Gradients holds 31) keep every colour reachable.
+		if (colors.length > cap) {
+			this._showAllBtn.show();
+			this._showAllBtn.textContent = this._showAll ? t('colorPicker.showFewer') : t('colorPicker.showAll', { n: colors.length });
+		} else {
+			this._showAllBtn.hide();
+		}
 	}
 
 	/** Smoothly grow/shrink a collapsible section. */
@@ -619,25 +673,49 @@ export class InlineColorPicker {
 	// ── Palette name dropdown ──────────────────────────────────────────────────────
 	private _buildPalMenu(): void {
 		this._palMenu.replaceChildren();
-		const palettes = this._opts.palettes ?? [];
+		const palettes = [...(this._opts.palettes ?? [])];
+		if (this._activePal && !palettes.some((p) => p.id === this._activePal?.id)) palettes.push(this._activePal);
 		if (palettes.length === 0) {
-			div('sg-cpick-saved-empty', this._palMenu, 'No palettes yet — use “Save as palette”');
+			div('sg-cpick-saved-empty', this._palMenu, t('colorPicker.palette.empty'));
 			return;
 		}
-		palettes.forEach((p) => {
-			const item = el('button', 'sg-cpick-pal-item', this._palMenu);
-			item.type = 'button';
-			if (p.id === this._activePaletteId) item.classList.add('sg-cpick-pal-item--active');
-			el('span', 'sg-cpick-pal-item-name', item, p.name);
-			const dots = div('sg-cpick-pal-dots', item);
-			(p.colors ?? []).slice(0, 6).forEach((c) => {
-				div('sg-cpick-pal-dot', dots).style.background = c;
-			});
-			item.addEventListener('click', () => {
-				this._renderPaletteGrid(p);
-				this._setCollapsed(this._palGridSection, false, true);
-				this._closePalMenu();
-			});
+		// The writer's own palettes first, then plain colours, then gradients.
+		const own = palettes.filter((p) => !BUILT_IN_PALETTE_IDS.has(p.id));
+		const builtIn = palettes.filter((p) => BUILT_IN_PALETTE_IDS.has(p.id));
+		const groups: Array<[string, typeof palettes]> = [
+			[t('colorPicker.group.yours'), own],
+			[t('colorPicker.group.colors'), builtIn.filter((p) => !isGradientPalette(p))],
+			[t('colorPicker.group.gradients'), builtIn.filter((p) => isGradientPalette(p))],
+		];
+		for (const [label, list] of groups) {
+			if (list.length === 0) continue;
+			div('sg-cpick-pal-group', this._palMenu, label);
+			list.forEach((p) => this._palMenuItem(p));
+		}
+	}
+
+	private _palMenuItem(p: CreatedPalette): void {
+		const item = el('button', 'sg-cpick-pal-item', this._palMenu);
+		item.type = 'button';
+		const isActive = p.id === this._activePaletteId;
+		if (isActive) {
+			item.classList.add('sg-cpick-pal-item--active');
+			item.setAttribute('aria-current', 'true');
+		}
+		el('span', 'sg-cpick-pal-item-name', item, p.name);
+		const preview = div('sg-cpick-pal-dots', item);
+		const colors = p.colors ?? [];
+		colors.slice(0, MENU_PREVIEW_COUNT).forEach((c) => {
+			div('sg-cpick-pal-dot', preview).style.background = c;
+		});
+		if (colors.length > MENU_PREVIEW_COUNT) {
+			el('span', 'sg-cpick-pal-count', preview, String(colors.length));
+		}
+		item.addEventListener('click', () => {
+			this._showAll = false;
+			this._renderPaletteGrid(p);
+			this._closePalMenu();
+			this._syncUI();
 		});
 	}
 
@@ -645,6 +723,10 @@ export class InlineColorPicker {
 		if (this._palMenu.classList.contains('sg-cpick-collapsed')) {
 			this._buildPalMenu();
 			this._palMenu.classList.remove('sg-cpick-collapsed');
+			this._palNameBtn.setAttribute('aria-expanded', 'true');
+			// Keep the open palette in view inside the scrolling list.
+			const on = this._palMenu.querySelector<HTMLElement>('.sg-cpick-pal-item--active');
+			if (on) this._palMenu.scrollTop = Math.max(0, on.offsetTop - this._palMenu.offsetTop - 84);
 		} else {
 			this._closePalMenu();
 		}
@@ -652,6 +734,7 @@ export class InlineColorPicker {
 
 	private _closePalMenu(): void {
 		this._palMenu.classList.add('sg-cpick-collapsed');
+		this._palNameBtn?.setAttribute('aria-expanded', 'false');
 	}
 
 	// ── Public (inline show/hide controlled by the host) ─────────────────────────
@@ -660,11 +743,7 @@ export class InlineColorPicker {
 		this._saved = [...this._opts.savedColors];
 		this._renderSaved();
 		this._closePalMenu();
-		const active = this._resolveActivePalette();
-		if (active) {
-			this._renderPaletteGrid(active);
-			this._setCollapsed(this._palGridSection, false, false);
-		}
+		this._renderPaletteGrid(this._resolveActivePalette());
 		this._syncUI();
 		addRecent(this._value);
 	}
@@ -721,8 +800,8 @@ export class ColorPickerPopover {
 		const handle = createDiv();
 		handle.className = 'sg-color-popover-handle';
 		setStaticMarkup(handle,
-			'<span class="sg-color-popover-grip"><svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor"><circle cx="2.5" cy="3" r="1.2"/><circle cx="7.5" cy="3" r="1.2"/><circle cx="2.5" cy="7" r="1.2"/><circle cx="7.5" cy="7" r="1.2"/><circle cx="2.5" cy="11" r="1.2"/><circle cx="7.5" cy="11" r="1.2"/></svg></span>'
-			+ '<span class="sg-color-popover-title">Pick a color</span>');
+			'<span class="sg-color-popover-grip"><svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor"><circle cx="2.5" cy="3" r="1.2"/><circle cx="7.5" cy="3" r="1.2"/><circle cx="2.5" cy="7" r="1.2"/><circle cx="7.5" cy="7" r="1.2"/><circle cx="2.5" cy="11" r="1.2"/><circle cx="7.5" cy="11" r="1.2"/></svg></span>');
+		el('span', 'sg-color-popover-title', handle, t('colorPicker.title'));
 		popover.appendChild(handle);
 
 		const host = createDiv();
@@ -742,10 +821,10 @@ export class ColorPickerPopover {
 		footer.className = 'sg-color-popover-footer';
 		const cancelBtn = createEl('button');
 		cancelBtn.className = 'sg-color-popover-btn';
-		cancelBtn.textContent = 'Cancel';
+		cancelBtn.textContent = t('common.cancel');
 		const doneBtn = createEl('button');
 		doneBtn.className = 'sg-color-popover-btn sg-color-popover-btn--done';
-		doneBtn.textContent = 'Done';
+		doneBtn.textContent = t('colorPicker.done');
 		footer.appendChild(cancelBtn);
 		footer.appendChild(doneBtn);
 		popover.appendChild(footer);

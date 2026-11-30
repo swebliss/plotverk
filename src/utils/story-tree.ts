@@ -827,12 +827,15 @@ function lastYear(value: string): number | undefined {
  * field decides deceased; "Life Status" words are the fallback. Numbers are
  * only taken when the sheet writes one ("Spring of the Long Winter" is no year).
  */
-export function lifeFactsFromFields(fields: ReadonlyArray<{ label: string; value: string }>): LifeFacts {
+export function lifeFactsFromFields(fields: ReadonlyArray<{ label: string; value: string; builtIn?: string }>): LifeFacts {
 	const facts: LifeFacts = {};
 	let died: boolean | undefined;
 	let statusDeceased = false;
 	for (const f of fields) {
-		const label = f.label.toLowerCase().trim();
+		// The field's own name when it already says what it is ("Birth Year");
+		// otherwise the built-in it was renamed from ("Nascimento" is the Born).
+		const own = f.label.toLowerCase().trim();
+		const label = AGE_LABELS.has(own) || BORN_LABELS.has(own) || DIED_LABELS.has(own) ? own : (f.builtIn ?? f.label).toLowerCase().trim();
 		const value = f.value.trim();
 		if (AGE_LABELS.has(label)) {
 			const m = value.match(/^(\d{1,4})\b/);

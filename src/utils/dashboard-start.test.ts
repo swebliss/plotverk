@@ -23,7 +23,7 @@ describe('emptyStateStart', () => {
 	});
 
 	it('the text never mentions a plot grid, so it fits with the Plot Grid on or off', () => {
-		expect(en['dashboard.empty.desc']).toBe('Start a Plotverk project first to let the Dashboard help you with your progress.');
+		expect(en['dashboard.empty.desc']).toBe('Start a Plotverk project first to let the Overview help you with your progress.');
 		expect(en['dashboard.empty.cta']).toBe('New project');
 		expect(en['dashboard.empty.desc']).not.toMatch(/grid/i);
 		expect(es['dashboard.empty.desc']).not.toMatch(/cuadrícula/i);

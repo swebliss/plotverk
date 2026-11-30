@@ -1,6 +1,7 @@
 import type { CharacterField } from '../grid-data';
 import type { FieldSnapshot } from './entity-write';
 import { makeFieldLabelsUnique } from './field-labels';
+import { isRelationshipField } from './entity-kinds';
 import { parseRelationLines, RelationLine, serializeRelationLine } from '../utils/relations';
 
 /**
@@ -61,10 +62,10 @@ function sameList(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /** The block the relationship mirror writes into (the rule `editRelationshipsField` follows). */
-function blockKind(field: { label: string; type: CharacterField['type'] }): BlockKind | null {
+function blockKind(field: { label: string; type: CharacterField['type']; builtIn?: string }): BlockKind | null {
 	if (field.type === 'list') return 'list';
 	if (field.type !== 'textarea') return null;
-	return /relationship/i.test(field.label) ? 'relations' : 'prose';
+	return isRelationshipField(field) ? 'relations' : 'prose';
 }
 
 function linesOf(text: string): string[] {
@@ -201,7 +202,7 @@ export function mergeTextBlock(kind: BlockKind, base: string, disk: string, mine
 }
 
 /** A changed-on-both-sides value: merged by kind of block, or the writer's. */
-function mergeValue(field: { label: string; type: CharacterField['type'] }, base: string, disk: string, mine: string): string {
+function mergeValue(field: { label: string; type: CharacterField['type']; builtIn?: string }, base: string, disk: string, mine: string): string {
 	const kind = blockKind(field);
 	return kind ? mergeTextBlock(kind, base, disk, mine) : mine;
 }
@@ -285,7 +286,14 @@ export function mergeSheetSave(
 	for (const o of open.fields) {
 		if (o.type === 'image' || mineIds.has(o.id)) continue;
 		const d = openToDisk.get(o.id);
-		if (!d || d.value === o.value || !blockKind(d)) continue;
+		if (!d || d.value === o.value) continue;
+		// A one-line value written elsewhere meanwhile is kept as it is: the writer
+		// removed the field as it was (often empty), never the new value.
+		if (!blockKind(d)) {
+			claimed.add(d.id);
+			out.push({ ...d });
+			continue;
+		}
 		const kept = mergeValue(d, o.value, d.value, '');
 		if (kept.trim()) {
 			claimed.add(d.id);

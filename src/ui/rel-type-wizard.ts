@@ -8,6 +8,7 @@ import {
 } from '../utils/relations';
 import { edgeGeometry, dashArrayFor, needsRoundCap } from '../utils/edge-style';
 import { ColorPickerPopover } from './color-picker-popover';
+import { colorPersistCallbacks } from './color-persist';
 import { setPhosphorIcon } from '../utils/icons';
 import { t } from '../i18n';
 
@@ -135,7 +136,7 @@ export function mountRelTypeWizard(host: HTMLElement, plugin: StorygridPlugin, o
 	styleRow.createEl('label', { cls: 'sg-rtw-label', text: t('relWizard.colorStyle'), attr: { for: `sg-rtw-swatch-${uid}` } });
 	const swatch = styleRow.createEl('button', {
 		cls: 'sg-rtw-swatch',
-		attr: { type: 'button', id: `sg-rtw-swatch-${uid}`, 'aria-label': 'Relationship type color' },
+		attr: { type: 'button', id: `sg-rtw-swatch-${uid}`, 'aria-label': t('relWizard.colorAria') },
 	});
 	swatch.style.background = color;
 
@@ -147,17 +148,7 @@ export function mountRelTypeWizard(host: HTMLElement, plugin: StorygridPlugin, o
 			palettes: plugin.settings.colorPalettes,
 			activePaletteId: plugin.settings.activeColorPaletteId,
 			savedColors: plugin.settings.savedColors ?? [],
-			onSaveColor: (c) => {
-				const saved = [...(plugin.settings.savedColors ?? [])];
-				if (!saved.includes(c)) {
-					plugin.settings.savedColors = [c, ...saved].slice(0, 32);
-					void plugin.saveSettings();
-				}
-			},
-			onRemoveSaved: (c) => {
-				plugin.settings.savedColors = (plugin.settings.savedColors ?? []).filter((x) => x !== c);
-				void plugin.saveSettings();
-			},
+			...colorPersistCallbacks(plugin),
 			onPreview: (c) => { color = c; swatch.style.background = c; stylePicker.setColor(c); },
 			onCommit: (c) => { color = c; swatch.style.background = c; stylePicker.setColor(c); },
 		});

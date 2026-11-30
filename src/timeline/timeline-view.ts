@@ -47,6 +47,14 @@ export class TimelineView extends ItemView {
 
 	async onOpen(): Promise<void> {
 		this.contentEl.addClass('sg-tl-view-root');
+		// Labels are measured when drawn. If Plotverk's fonts are still loading
+		// when the Timeline opens first, draw once more when they arrive so the
+		// widths fit the real letters.
+		if (activeDocument.fonts.status !== 'loaded') {
+			void activeDocument.fonts.ready.then(() => {
+				if (this.timelineData) this.renderAll();
+			});
+		}
 
 		// PRIMARY blank-page fix, same pattern as StorygridView.
 		this.registerEvent(

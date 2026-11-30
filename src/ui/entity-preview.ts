@@ -1,7 +1,7 @@
 import { App, Component, TFile, MarkdownRenderer } from 'obsidian';
-import { parseEntityDocument, mergeWithSpecDefaults } from '../entities/entity-parse';
+import { parseEntityDocument, sheetFields } from '../entities/entity-parse';
 import { RelationLine, classifyRelation, parseRelationLines, partitionRelationLines, RELATIONSHIP_TYPE_OTHER } from '../utils/relations';
-import { UNTYPED_KIND, getKindSpec, groupFieldsIntoSections } from '../entities/entity-kinds';
+import { UNTYPED_KIND, builtInLabelOf, isRelationshipField, getKindSpec, groupFieldsIntoSections } from '../entities/entity-kinds';
 import { kindForFile } from '../entities/entity-manager';
 import { isFieldEmpty } from '../entities/field-types';
 import { renderFieldWidget } from './field-widgets';
@@ -56,7 +56,7 @@ export async function renderEntityPreview(el: HTMLElement, opts: EntityPreviewOp
 	const parsed = parseEntityDocument(content, opts.file.basename);
 	const kind = parsed.kind ?? kindForFile(opts.app, opts.file) ?? UNTYPED_KIND;
 	const spec = getKindSpec(kind);
-	const fields = mergeWithSpecDefaults(kind, parsed.fields, parsed.cleanSlate);
+	const fields = sheetFields(kind, parsed);
 
 	// The progressive-disclosure line: everything below renders only from `filled`.
 	const filled = fields.filter((f) => !isFieldEmpty(f.type, f.value, f.config));
@@ -87,7 +87,7 @@ export async function renderEntityPreview(el: HTMLElement, opts: EntityPreviewOp
 	const heroInfo = hero.createDiv({ cls: 'sg-outline-preview-hero-info' });
 	heroInfo.createDiv({ cls: 'sg-outline-preview-name', text: parsed.name });
 	const subLine = filled
-		.filter((f) => f.type === 'text' && !NAME_LABELS.includes(f.label))
+		.filter((f) => f.type === 'text' && !NAME_LABELS.includes(builtInLabelOf(f)))
 		.slice(0, 2)
 		.map((f) => f.value.trim())
 		.filter(Boolean);
@@ -100,12 +100,12 @@ export async function renderEntityPreview(el: HTMLElement, opts: EntityPreviewOp
 	// by the sheet editor's own collapsible sections, so the card and the
 	// form it was filled out on read as one system). ──────────────────────
 	const sections = groupFieldsIntoSections(kind, filled);
-	let renderedAny = sections.some((s) => s.fields.some((f) => !NAME_LABELS.includes(f.label)));
+	let renderedAny = sections.some((s) => s.fields.some((f) => !NAME_LABELS.includes(builtInLabelOf(f))));
 
 	if (renderedAny) {
 		const sectionsHost = root.createDiv({ cls: 'sg-outline-preview-sections' });
 		for (const section of sections) {
-			const sectionFields = section.fields.filter((f) => !NAME_LABELS.includes(f.label));
+			const sectionFields = section.fields.filter((f) => !NAME_LABELS.includes(builtInLabelOf(f)));
 			if (sectionFields.length === 0) continue;
 
 			const sectionEl = sectionsHost.createDiv({ cls: 'sg-outline-preview-section' });
@@ -117,7 +117,7 @@ export async function renderEntityPreview(el: HTMLElement, opts: EntityPreviewOp
 			for (const field of sectionFields) {
 				const fieldEl = sectionBody.createDiv({ cls: 'sg-outline-preview-field' });
 				fieldEl.createDiv({ cls: 'sg-outline-preview-field-label', text: field.label });
-				if (field.type === 'textarea' && /relationship/i.test(field.label)) {
+				if (field.type === 'textarea' && isRelationshipField(field)) {
 					await renderRelationRows(fieldEl, field.value, opts);
 				} else if (field.type === 'textarea') {
 					const proseEl = fieldEl.createDiv({ cls: 'sg-outline-preview-field-value sg-outline-preview-field-value--prose' });

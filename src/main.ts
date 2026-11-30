@@ -29,6 +29,7 @@ import { announcePathMove, applyPathMove, onPathMove, gridRootMove, movedRoot, r
 import { loadSampleStory } from './sample/load-sample';
 import { isSafetyNetPath, wasSafetyNetPath } from './utils/safety-paths';
 import { migrateSafetyFolders } from './utils/safety-folder';
+import { upgradeStatusColors } from './utils/status-colors';
 import { removeDeletedDocs } from './utils/scene-tree';
 import { renameGridCardPaths, renamedPath } from './utils/card-paths';
 import { ensureDailySnapshot, snapshotProjectNow } from './utils/scene-snapshots';
@@ -64,6 +65,7 @@ import { buildProjectStructure, newProjectGridLocation } from './utils/folder-bu
 import { showTypewriterPopover } from './utils/tw-popover';
 import { toggleWriteMode } from './utils/writing-modes';
 import { showSprintSummary, openSprintSetup } from './modals/sprint-modal';
+import { LEAF_ICON_SVG } from './ui/brand-mark';
 import { PLANET_SVG, STORYGRID_MARK_SVG, NOTE_PENCIL_SVG, GLOBE_SVG, SQUARES_FOUR_SVG, PEN_NIB_SVG, CHART_BAR_SVG, GRAPH_SVG, setPhosphorIcon, CONNECTIONS_MAP_ICON, DASHBOARD_ICON, GRID_VIEW_ICON, CODEX_ICON, TIMELINE_ICON, TIMELINE_SVG } from './utils/icons';
 import { CodexSuggest } from './editor/codex-suggest';
 import { registerScanCommand } from './commands/scan-mentions';
@@ -212,8 +214,8 @@ export default class StorygridPlugin extends Plugin {
 		const defs: Array<{ key: QuickLinkKey; icon: string; fallback: string; label: string; onClick: () => void }> = [
 			// Emma's order (2026-11-26), same as the Plot Grid toolbar: Dashboard,
 			// Plot Grid, Codex, Social Maps, then Timeline.
-			{ key: 'dashboard', icon: DASHBOARD_ICON, fallback: '▦', label: 'Open Dashboard', onClick: () => void this.openDashboard() },
-			{ key: 'grid', icon: GRID_VIEW_ICON, fallback: '▦', label: 'Open Plot Grid', onClick: () => gridFile ? void this.openGridFile(gridFile) : void this._openCurrentGrid() },
+			{ key: 'dashboard', icon: DASHBOARD_ICON, fallback: '▦', label: 'Open Overview', onClick: () => void this.openDashboard() },
+			{ key: 'grid', icon: GRID_VIEW_ICON, fallback: '▦', label: 'Open Plot Grid', onClick: () => gridFile ? void this.openGridFile(gridFile) : void this.openCurrentGrid() },
 			// The row knows its grid: open that story's Codex, not the last-opened one.
 			{ key: 'codex', icon: CODEX_ICON, fallback: '◎', label: 'Open Codex', onClick: () => void this.openCodex(gridFile ? projectRootFromGridPath(gridFile.path) : undefined) },
 			{ key: 'connectionsMap', icon: CONNECTIONS_MAP_ICON, fallback: '⬡', label: 'Open Social Maps', onClick: () => void this.openSocialMaps() },
@@ -455,6 +457,7 @@ export default class StorygridPlugin extends Plugin {
 		// Register the planet icon so Menu.addItem().setIcon('sg-planet') works
 		addIcon('sg-planet', PLANET_SVG);
 		addIcon('sg-storygrid', STORYGRID_MARK_SVG);
+		addIcon('sg-leaf', LEAF_ICON_SVG);
 		addIcon('sg-note-pencil', NOTE_PENCIL_SVG);
 		addIcon('sg-globe', GLOBE_SVG);
 		addIcon('sg-squares-four', SQUARES_FOUR_SVG);
@@ -506,7 +509,7 @@ export default class StorygridPlugin extends Plugin {
 		// One ribbon button for the whole plugin — everything else lives in
 		// this hub menu (and in commands) so Plotverk doesn't sprawl across
 		// Obsidian's ribbon.
-		this.addRibbonIcon('book-open-text', 'Plotverk', (evt) => this.showHubMenu(evt));
+		this.addRibbonIcon('sg-leaf', 'Plotverk', (evt) => this.showHubMenu(evt));
 
 		// Tag every open markdown view that shows an entity sheet with the
 		// styling classes, based on frontmatter — so even documents created
@@ -1195,8 +1198,8 @@ export default class StorygridPlugin extends Plugin {
 
 		const defs: Array<{ key: QuickLinkKey; icon: string; fallback: string; label: string; onClick: () => void }> = [
 			// Same order as renderQuickLaunchRow and the Plot Grid toolbar.
-			{ key: 'dashboard',      icon: DASHBOARD_ICON,       fallback: '▦', label: 'Open Dashboard',        onClick: () => void this.openDashboard() },
-			{ key: 'grid',           icon: GRID_VIEW_ICON,        fallback: '▦', label: 'Open Plot Grid',        onClick: () => void this._openCurrentGrid() },
+			{ key: 'dashboard',      icon: DASHBOARD_ICON,       fallback: '▦', label: 'Open Overview',        onClick: () => void this.openDashboard() },
+			{ key: 'grid',           icon: GRID_VIEW_ICON,        fallback: '▦', label: 'Open Plot Grid',        onClick: () => void this.openCurrentGrid() },
 			{ key: 'codex',          icon: CODEX_ICON,            fallback: '◎', label: 'Open Codex',      onClick: () => void this.openCodex() },
 			{ key: 'connectionsMap', icon: CONNECTIONS_MAP_ICON, fallback: '⬡', label: 'Open Social Maps', onClick: () => void this.openSocialMaps() },
 			{ key: 'timeline',       icon: TIMELINE_ICON,         fallback: '📅', label: 'Open Timeline',   onClick: () => void this.openOrCreateTimeline() },
@@ -1217,7 +1220,7 @@ export default class StorygridPlugin extends Plugin {
 	}
 
 	/** Open the grid for the active project (as reflected by the Writers Panel); fall back to the picker. */
-	private async _openCurrentGrid(): Promise<void> {
+	async openCurrentGrid(): Promise<void> {
 		const outline = await loadedView(this.app.workspace.getLeavesOfType(VIEW_TYPE_OUTLINE)[0], StorygridOutlineView);
 		const file = outline?.getCurrentGridFile();
 		if (file) {
@@ -2890,6 +2893,8 @@ export default class StorygridPlugin extends Plugin {
 
 	async loadSettings(): Promise<void> {
 		this.settings = mergeSettings(DEFAULT_SETTINGS, await this.loadData());
+		// New shipped status palette: swap only colours still on the old default.
+		if (upgradeStatusColors(this.settings.statusColors, DEFAULT_SETTINGS.statusColors)) await this.saveSettingsQuiet();
 		// Migrate pre-profession intent ids (plotWrite/buildWorld/…) silently.
 		if (this.settings.intent && LEGACY_INTENT_MAP[this.settings.intent as string]) {
 			const legacy = this.settings.intent as string;

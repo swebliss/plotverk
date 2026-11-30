@@ -3,6 +3,7 @@
 // tag/card parameter, and a shadowed translator fails silently rather than loudly.
 import { t as i18n } from './i18n';
 import { setPhosphorIcon, CODEX_ICON, DASHBOARD_ICON, CONNECTIONS_MAP_ICON } from './utils/icons';
+import { renderScreenTitle } from './ui/top-bar';
 import { ColorPickerPopover, InlineColorPicker, type InlineColorPickerOptions } from './ui/color-picker-popover';
 import { showCoachMarkChain, isOnCoachMark } from './ui/coach-mark';
 import { measuredScale, toLayoutPx } from './utils/zoom-scale';
@@ -19,6 +20,7 @@ import { addCodexLink, groupCodexLinks, isCodexLinked, removeCodexLink, toggleCo
 import { addWebLink, cleanWebLinks, normalizeWebUrl, removeWebLink, webLinkLabel, WebLink } from './utils/web-links';
 import { SaveLayoutModal } from './modals/save-layout-modal';
 import { ConfirmModal, TextPromptModal } from './modals/prompt-modal';
+import { colorPersistCallbacks } from './ui/color-persist';
 import { SnapshotBrowserModal } from './modals/snapshot-browser-modal';
 import { beatGuideFor, beatGuideFromGrid, guideColumnIds, type BeatGuide } from './templates/beat-guide';
 import { bindInfoTrigger, closeInfoPopover } from './ui/info-popover';
@@ -75,7 +77,6 @@ import {
 	linkNewDocIfUnlinked,
 	addCharacterToCard,
 	commitCardDraft,
-	generateId,
 } from './grid-data';
 
 export const VIEW_TYPE_STORYGRID = 'storygrid-grid-view';
@@ -597,11 +598,15 @@ export class StorygridView extends ItemView {
 		this._drawnGridJson = gridDrawKey(this.gridData);
 
 		const wrapper = this.contentEl.createDiv({ cls: 'sg-wrapper' });
-		if (this.plugin.settings.showGridTitle !== false) {
+		const showTitle = this.plugin.settings.showGridTitle !== false;
+		// Phones keep the grid's name on its own line above their bar. Computer and
+		// tablet show it in the white top bar instead, with the beat guide line under the bar.
+		if (showTitle && Platform.isPhone) {
 			wrapper.createDiv({ cls: 'sg-grid-title', text: this.gridData.name });
 			this.renderBeatGuideLine(wrapper);
 		}
 		this.renderToolbar(wrapper);
+		if (showTitle && !Platform.isPhone) this.renderBeatGuideLine(wrapper);
 		// A brand-new grid shows its two tips first; the Creator box joins after them (maybeStartNewGridTour).
 		const tourPending = this._newGridTourRunning || (!!this.filePath && this.plugin.newGridTourPaths.has(this.filePath));
 		if (!tourPending) this.renderCreatorIntro(wrapper);
@@ -742,7 +747,19 @@ export class StorygridView extends ItemView {
 	}
 
 	private renderToolbar(parent: HTMLElement): void {
-		const toolbar = parent.createDiv({ cls: 'sg-toolbar' });
+		const toolbar = parent.createDiv({ cls: 'sg-toolbar pv-bar' });
+		// Computer/tablet: the white top bar starts with the screen name (opens the
+		// screen menu) and the grid's name. Phones keep their own bar and links.
+		const phone = Platform.isPhone;
+		if (!phone) {
+			const file = this.filePath ? this.app.vault.getAbstractFileByPath(this.filePath) : null;
+			renderScreenTitle(toolbar, this.plugin, 'grid', {
+				projectRoot: projectRootFromGridPath(this.filePath),
+				scopeToProject: true,
+				gridFile: file instanceof TFile ? file : undefined,
+				bookName: this.plugin.settings.showGridTitle !== false ? this.gridData?.name ?? '' : undefined,
+			});
+		}
 
 		// One button factory for the whole bar. `label` shows visible text;
 		// icon-only buttons get an aria-label from the tooltip. `caret` adds a
@@ -791,15 +808,16 @@ export class StorygridView extends ItemView {
 
 		// Quick-launch destinations, Emma's order (2026-11-26): Dashboard, Codex,
 		// Social Maps, then "New" on the right. Grid is skipped here since it's the
-		// view already open; each is gated by Settings → Quick-links.
-		if (this.plugin.quickLinkVisible('dashboard', 'panel')) {
+		// view already open; each is gated by Settings → Quick-links. Phones only:
+		// on computer and tablet the screen menu in the bar replaces them.
+		if (phone && this.plugin.quickLinkVisible('dashboard', 'panel')) {
 			mkBtn(navGroup, {
 				icon: DASHBOARD_ICON, fallback: '◎', label: i18n('grid.toolbar.dashboard'), tooltip: i18n('grid.toolbar.dashboardTooltip'),
 				onClick: () => { void this.plugin.openDashboard(projectRootFromGridPath(this.filePath)); },
 			});
 		}
 
-		if (this.plugin.quickLinkVisible('codex', 'panel')) {
+		if (phone && this.plugin.quickLinkVisible('codex', 'panel')) {
 			mkBtn(navGroup, {
 				icon: CODEX_ICON, fallback: '🌐', label: i18n('grid.toolbar.codex'), tooltip: i18n('grid.toolbar.codexTooltip'),
 				onClick: () => { runSafely(this.plugin.openCodex(projectRootFromGridPath(this.filePath))); },
@@ -809,7 +827,7 @@ export class StorygridView extends ItemView {
 		// Social Maps (Story Tree + Connections Map). The button predates the
 		// Social Maps section, which is why its settings/i18n keys still say
 		// "connections".
-		if (this.plugin.quickLinkVisible('connectionsMap', 'panel')) {
+		if (phone && this.plugin.quickLinkVisible('connectionsMap', 'panel')) {
 			mkBtn(navGroup, {
 				icon: CONNECTIONS_MAP_ICON, fallback: '⬡', label: i18n('grid.toolbar.connections'), tooltip: i18n('grid.toolbar.connectionsTooltip'),
 				onClick: () => { void this.plugin.openSocialMaps(undefined, projectRootFromGridPath(this.filePath)); },
@@ -1190,7 +1208,7 @@ export class StorygridView extends ItemView {
 		// Status dot — non-color indicator (accessibility + color-blind friendly)
 		const statusDot = cardEl.createDiv({ cls: 'sg-card-status-dot' });
 		const statusColor = this.plugin.settings.statusColors[card.status] ?? '#cccccc';
-		statusDot.style.backgroundColor = statusColor;
+		statusDot.setCssProps({ '--sg-status-c': statusColor });
 
 		// ── Header (always visible) ──────────────────────────────────────────
 		const headerEl = cardEl.createDiv({ cls: 'sg-card-header' });
@@ -3331,33 +3349,8 @@ export class StorygridView extends ItemView {
 	}
 
 	/** Shared persist callbacks for the color picker's Saved-colors strip + Save-as-palette. */
-	private colorPersistCallbacks(): {
-		onSaveColor: (c: string) => void;
-		onRemoveSaved: (c: string) => void;
-		onCreatePalette: (colors: string[]) => { id: string; name: string; colors: string[] } | null;
-	} {
-		return {
-			onSaveColor: (c: string) => {
-				const saved = [...(this.plugin.settings.savedColors ?? [])];
-				if (!saved.includes(c)) {
-					this.plugin.settings.savedColors = [c, ...saved].slice(0, 32);
-					void this.plugin.saveSettings();
-				}
-			},
-			onRemoveSaved: (c: string) => {
-				this.plugin.settings.savedColors = (this.plugin.settings.savedColors ?? []).filter((x) => x !== c);
-				void this.plugin.saveSettings();
-			},
-			onCreatePalette: (colors: string[]) => {
-				if (!colors.length) return null;
-				const palettes = this.plugin.settings.colorPalettes;
-				const pal = { id: generateId(), name: i18n('grid.default.paletteName', { n: palettes.length + 1 }), colors: [...colors] };
-				palettes.push(pal);
-				void this.plugin.saveSettings();
-				new Notice(i18n('grid.notice.paletteSaved', { name: pal.name }));
-				return pal;
-			},
-		};
+	private colorPersistCallbacks(): ReturnType<typeof colorPersistCallbacks> {
+		return colorPersistCallbacks(this.plugin);
 	}
 
 	private promptRowColor(row: GridRow): void {

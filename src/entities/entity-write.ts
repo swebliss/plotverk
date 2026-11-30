@@ -1,11 +1,11 @@
 import type { App, TFile } from 'obsidian';
 import { CharacterField, generateEntityId } from '../grid-data';
-import { EntityKind } from './entity-kinds';
+import { EntityKind, builtInLabelOf, isRelationshipField } from './entity-kinds';
 import { START_MODE_KEY, CLEAN_SLATE_VALUE, isCleanSlateValue } from './start-mode';
-import { buildEntityBody, buildEntityFrontmatter, isBlockField } from './entity-doc';
+import { buildEntityBody, buildEntityDocument, buildEntityFrontmatter, isBlockField } from './entity-doc';
 import { applyFields, parseBody, renderBody, setTitle } from './entity-body';
-import { emptyFieldsToKeep, parseEntityDocument, splitFrontmatter, titleBelongsToFile } from './entity-parse';
-import { slugsForLabels, toYamlValue } from './field-types';
+import { emptyFieldsToKeep, fieldOrderToStore, parseEntityDocument, splitFrontmatter, titleBelongsToFile } from './entity-parse';
+import { FIELD_ORDER_KEY, slugsForLabels, toYamlValue } from './field-types';
 import { RelationLine, fieldsToRelationSections, parseRelationLines } from '../utils/relations';
 import { processKeepingText } from '../utils/safe-process';
 
@@ -248,6 +248,12 @@ export interface UpdateEntitySheetOptions {
 	aliases?: string[];
 	/** `ParsedEntity.ownedKeys` — the on-disk frontmatter keys a save may clean up. */
 	staleKeys?: readonly string[];
+	/**
+	 * `fields` is the writer's order (the sheet editor's save): remember it on
+	 * the sheet when a reopen would not give it by itself (see `syncFieldOrder`).
+	 * Off for saves whose field list is not in the writer's order.
+	 */
+	rememberOrder?: boolean;
 }
 
 /**
@@ -288,7 +294,30 @@ export async function updateEntitySheetFrom<P extends UpdateEntitySheetOptions>(
 		const owned = buildEntityFrontmatter(opts.kind, opts.fields, entityId, opts.aliases, keepEmpty, taken);
 		applyOwnedFrontmatter(fm, owned, opts.staleKeys ?? []);
 	});
+	if (opts.rememberOrder) await syncFieldOrder(app, file, opts.kind, opts.fields);
 	return opts;
+}
+
+/**
+ * After a save: store the writer's field order on the sheet when reopening it
+ * would give another order, and remove a stored order that is no longer
+ * needed. Reads the sheet exactly as written, so the decision follows what a
+ * reopen will really see. Writes nothing when the stored order is already right.
+ */
+export async function syncFieldOrder(app: App, file: TFile, kind: EntityKind, fields: readonly CharacterField[]): Promise<void> {
+	const content = await app.vault.read(file);
+	const want = fieldOrderToStore(content, file.basename, kind, fields);
+	const have = parseEntityDocument(content, file.basename).fieldOrder;
+	if (sameOrder(want, have)) return;
+	await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+		if (want) fm[FIELD_ORDER_KEY] = want;
+		else delete fm[FIELD_ORDER_KEY];
+	});
+}
+
+function sameOrder(a: readonly string[] | null, b: readonly string[] | null): boolean {
+	if (!a || !b) return !a && !b;
+	return a.length === b.length && a.every((l, i) => l === b[i]);
 }
 
 /** The result of {@link editRelationshipsField}: the new document and the frontmatter half of the same change. */
@@ -320,8 +349,9 @@ export function editRelationshipsField(
 	if (!parsed.kind) return null;
 	const fields = [...parsed.fields];
 	// The Relationships field itself first; "Relationship Arc" only when there is no such field.
-	let idx = fields.findIndex((f) => f.type === 'textarea' && /^\s*relationships?\s*$/i.test(f.label));
-	if (idx < 0) idx = fields.findIndex((f) => f.type === 'textarea' && /relationship/i.test(f.label));
+	// Under whatever name the writer gave it (Relationships renamed "Relações").
+	let idx = fields.findIndex((f) => f.type === 'textarea' && /^\s*relationships?\s*$/i.test(builtInLabelOf(f)));
+	if (idx < 0) idx = fields.findIndex((f) => f.type === 'textarea' && isRelationshipField(f));
 	if (idx < 0) {
 		fields.push({ id: 'mirror-relationships', label: 'Relationships', value: '', type: 'textarea' });
 		idx = fields.length - 1;
@@ -411,5 +441,12 @@ export async function createEntitySheet(
 	await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
 		applyOwnedFrontmatter(fm, owned);
 	});
+	// The fields as the writer arranged them in the new-sheet editor. A new
+	// sheet reads back exactly like the same sheet built in one piece, so that
+	// decides whether there is an order to store at all — most new sheets have
+	// none, and are not read back.
+	const standIn = buildEntityDocument(kind, name, fields, entityId, opts.aliases, keepEmpty);
+	const marked = opts.cleanSlate ? standIn.replace(/^---\n/, `---\n${START_MODE_KEY}: ${CLEAN_SLATE_VALUE}\n`) : standIn;
+	if (fieldOrderToStore(marked, name, kind, fields)) await syncFieldOrder(app, file, kind, fields);
 	return file;
 }

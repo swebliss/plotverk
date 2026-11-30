@@ -189,9 +189,9 @@ export function genderOf(value: string | undefined): MirrorGender {
 	return null;
 }
 
-/** The Gender of a sheet from its fields (the first field labelled "Gender"). */
-export function genderFromFields(fields: ReadonlyArray<{ label: string; value: string }>): MirrorGender {
-	return genderOf(fields.find((f) => norm(f.label) === 'gender')?.value);
+/** The Gender of a sheet from its fields (the first Gender field, under whatever name the writer gave it). */
+export function genderFromFields(fields: ReadonlyArray<{ label: string; value: string; builtIn?: string }>): MirrorGender {
+	return genderOf(fields.find((f) => norm(f.builtIn ?? f.label) === 'gender')?.value);
 }
 
 export interface MirrorContext {
