@@ -1,6 +1,6 @@
 # Plotverk
 
-**Plan your book, build its world and draft it, all in one place inside Obsidian. Free, private, and shaped the way you work.**
+**Plan your book, build its world and draft it, all in one place inside Obsidian. Private, and shaped the way you work.**
 
 ## Screenshots
 
@@ -102,7 +102,7 @@ To install by hand instead, download `main.js`, `manifest.json` and `styles.css`
 
 ## Your writing stays yours
 
-Plotverk is free, needs no account and makes no network calls, so it works completely offline within your own privacy. Every page it creates is an ordinary Markdown note in your own vault. You can read it, edit it, sync it and back it up as you like.
+Plotverk needs no account and makes no network calls, so it works completely offline within your own privacy. Every page it creates is an ordinary Markdown note in your own vault. You can read it, edit it, sync it and back it up as you like.
 
 ## Feedback and bugs
 
@@ -110,6 +110,6 @@ Plotverk is a passion project by Emma Bliss and a work in progress! Found someth
 
 ## License
 
-Copyright © 2026 Swebliss, Emma Bliss. Plotverk is free to use for any writing, including books you sell.
+Copyright © 2026 Swebliss, Emma Bliss. The stories you write with Plotverk are yours.
 
 The code is licensed under the GNU General Public License v3.0. You can read it and learn from it, but anything that copies or builds on it must also be free and open under the same license, with credit to the original.
