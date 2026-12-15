@@ -2,7 +2,7 @@
   "name": "plotverk",
   "version": "1.2.0",
   "description": "A visual plot grid for fiction writers — Obsidian community plugin.",
-  "license": "GPL-3.0-only",
+  "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "scripts": {
     "dev": "node esbuild.config.mjs",

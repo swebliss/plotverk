@@ -112,4 +112,4 @@ Plotverk is a passion project by Emma Bliss and a work in progress! Found someth
 
 Copyright © 2026 Swebliss, Emma Bliss. The stories you write with Plotverk are yours.
 
-The code is licensed under the GNU General Public License v3.0. You can read it and learn from it, but anything that copies or builds on it must also be free and open under the same license, with credit to the original.
+From 14 December 2026, the code is licensed under the PolyForm Shield License 1.0.0 (see LICENSE). You may use Plotverk for your own writing and read the code to learn from it. You may not copy it, sell it, or use it to make a product that competes with Plotverk. Releases up to and including 1.2.0 were published under the GNU General Public License v3.0.
