@@ -1,3 +1,4 @@
+import { codexScopeFor, scopeHoldsPath } from '../entities/series-scope';
 import { scopeToBook } from './project-scope';
 
 type Entry = { path: string; kind: string };
@@ -33,9 +34,43 @@ describe('scopeToBook — which Codex entries a note can see', () => {
 		expect(found).not.toContain('Other Book/Codex/Characters/Zed.md');
 	});
 
-	test('a book with its own Codex uses that one (deepest folder wins)', () => {
+	test('outside a series, a folder with its own Codex uses that one (deepest folder wins)', () => {
 		const items = [e('Sweden/Codex/Characters/Ilse.md'), e('Sweden/Gothenburg/Codex/Characters/Anders.md')];
 		expect(scope(items, 'Sweden/Gothenburg/Scenes/Draft.md')).toEqual(['Sweden/Gothenburg/Codex/Characters/Anders.md']);
+	});
+
+	describe('a book in a series shares one Codex', () => {
+		const roots = ['Sweden', 'Sweden/Gothenburg', 'Sweden/Stockholm', 'Abroad/Oslo', 'Saltmarch'];
+		const series = codexScopeFor('Sweden/Gothenburg', {
+			isSeriesMode: true,
+			seriesRegistry: { s: { name: 'Sweden', rootPath: 'Sweden' } },
+			bookRegistry: {
+				a: { name: 'Gothenburg', seriesId: 's', gridPath: 'Sweden/Gothenburg/g.storygrid' },
+				b: { name: 'Stockholm', seriesId: 's', gridPath: 'Sweden/Stockholm/s.storygrid' },
+				c: { name: 'Oslo', seriesId: 's', gridPath: 'Abroad/Oslo/o.storygrid' },
+			},
+		});
+		const inSeries = (path: string) => scopeHoldsPath(series, path, roots);
+		const items = [
+			e('Sweden/Codex/Characters/Ilse.md'),
+			e('Sweden/Gothenburg/Codex/Characters/Anders.md'),
+			e('Abroad/Oslo/Codex/Characters/Nils.md'),
+			e('Saltmarch/Codex/Characters/Mara.md'),
+		];
+		const all = ['Sweden/Codex/Characters/Ilse.md', 'Sweden/Gothenburg/Codex/Characters/Anders.md', 'Abroad/Oslo/Codex/Characters/Nils.md'];
+		const see = (note: string, list = items) => scopeToBook(list, note, (x) => x, inSeries).map((x) => x.path);
+
+		test('one sheet in a book never hides the series Codex, and every book sees the same', () => {
+			expect(see('Sweden/Gothenburg/Scenes/Draft.md')).toEqual(all);
+			expect(see('Sweden/Stockholm/Scenes/Draft.md')).toEqual(all);
+			expect(see('Abroad/Oslo/Scenes/Draft.md')).toEqual(all);
+			expect(see('Sweden/Gothenburg/Codex/Characters/Anders.md')).toEqual(all);
+		});
+
+		test('a series without any Codex entry yet falls back to the folder rule', () => {
+			const list = [e('Sweden/Gothenburg/Scenes/One.md', 'scene'), e('Saltmarch/Codex/Characters/Mara.md')];
+			expect(see('Sweden/Gothenburg/Scenes/Draft.md', list)).toEqual(list.map((x) => x.path));
+		});
 	});
 
 	test('a sheet inside the Codex sees its whole book, not just its own kind of entry', () => {

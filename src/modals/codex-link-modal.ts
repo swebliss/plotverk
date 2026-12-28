@@ -1,7 +1,7 @@
 import { App, Platform, SuggestModal } from 'obsidian';
 import { t } from '../i18n';
 import { EntityKind, getCodexGroups, getCodexKindOrder, getKindSpec } from '../entities/entity-kinds';
-import { listEntities, EntityInfo } from '../entities/entity-manager';
+import { listSharedEntitiesOf, sheetPlaceLabels, EntityInfo } from '../entities/entity-manager';
 
 /** Kinds the card editor links in their own rows, never through the Codex picker. */
 const NOT_FROM_CODEX: readonly string[] = ['character', 'scene'];
@@ -11,21 +11,9 @@ const RETIRED_KINDS: readonly EntityKind[] = ['location', 'system', 'research'];
 interface NewEntryRow { newEntry: true }
 type CodexRow = EntityInfo | NewEntryRow;
 
-/** Every Codex entry in the project a card can link to (no characters, no scenes), each once, by name. */
+/** Every Codex entry a card can link to (the whole series' for a book in a series; no characters, no scenes), each once, by name. */
 function linkableEntries(app: App, projectRoot: string): EntityInfo[] {
-	const kinds = [...getCodexKindOrder(), ...RETIRED_KINDS].filter((k) => !NOT_FROM_CODEX.includes(k));
-	const seen = new Set<string>();
-	const out: EntityInfo[] = [];
-	for (const kind of kinds) {
-		if (seen.has(`kind:${kind}`)) continue;
-		seen.add(`kind:${kind}`);
-		for (const entry of listEntities(app, projectRoot, kind)) {
-			if (seen.has(entry.file.path)) continue;
-			seen.add(entry.file.path);
-			out.push(entry);
-		}
-	}
-	return out.sort((a, b) => a.name.localeCompare(b.name));
+	return listSharedEntitiesOf(app, projectRoot, [...getCodexKindOrder(), ...RETIRED_KINDS].filter((k) => !NOT_FROM_CODEX.includes(k)));
 }
 
 /**
@@ -37,6 +25,8 @@ export class CodexLinkModal extends SuggestModal<CodexRow> {
 	private readonly allRows: CodexRow[];
 	/** The element showing each entry, so a toggle can repaint just that row (the highlight stays put). */
 	private readonly rowEls = new Map<string, HTMLElement>();
+	/** Where a sheet lives (the series or a book), for sheets that share their name. */
+	private readonly places: Map<string, string>;
 
 	constructor(
 		app: App,
@@ -53,7 +43,9 @@ export class CodexLinkModal extends SuggestModal<CodexRow> {
 			{ command: 'esc', purpose: t('grid.codexLink.instructionDone') },
 		]);
 		this.modalEl.addClass('sg-codex-link-modal');
-		this.allRows = [{ newEntry: true }, ...linkableEntries(app, projectRoot)];
+		const entries = linkableEntries(app, projectRoot);
+		this.places = sheetPlaceLabels(app, projectRoot, entries);
+		this.allRows = [{ newEntry: true }, ...entries];
 	}
 
 	getSuggestions(query: string): CodexRow[] {
@@ -82,6 +74,8 @@ export class CodexLinkModal extends SuggestModal<CodexRow> {
 		nameRow.createSpan({ cls: 'sg-entity-picker-emoji', text: spec.fallbackIcon });
 		nameRow.createSpan({ cls: 'sg-entity-picker-name', text: row.name });
 		nameRow.createSpan({ cls: 'sg-entity-picker-kind-tag', text: spec.singular });
+		const place = this.places.get(row.file.path);
+		if (place) nameRow.createSpan({ cls: 'sg-entity-picker-kind-tag', text: place });
 		nameRow.createSpan({ cls: 'sg-codex-link-state', text: t('grid.codexLink.linked') });
 		this.rowEls.set(row.file.path, el);
 		this.paint(el, this.isLinked(row.file.path));

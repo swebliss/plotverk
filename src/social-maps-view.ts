@@ -269,6 +269,7 @@ export class SocialMapsView extends ItemView {
 			path === this.scopeRoot ||
 			path.startsWith(this.scopeRoot + '/') ||
 			this.scopeRoot.startsWith(path + '/') ||
+			this.plugin.entityIndex.touchesScope(this.scopeRoot, path) ||
 			path.endsWith('.storygrid')
 		);
 	}

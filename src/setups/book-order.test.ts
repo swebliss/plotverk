@@ -1,4 +1,4 @@
-import { chapterNumbers, markChapter, summarizeSetup, chaptersQuiet, compareForBoard, stageProgress, realizedHere, setupsOnCard, PlaceLookups } from './book-order';
+import { chapterNumbers, joinBooks, markChapter, summarizeSetup, chaptersQuiet, compareForBoard, stageProgress, realizedHere, setupsOnCard, aboutBook, PlaceLookups } from './book-order';
 import { SetupMark } from './setup-marks';
 
 const chapters = chapterNumbers(['Book/Scenes/One.md', 'Book/Scenes/Two.md', 'Book/Scenes/Three.md', 'Book/Scenes/Four.md']);
@@ -14,6 +14,12 @@ const card = (stage: SetupMark['stage'], cardId = 'c1', quote = 'The market'): S
 describe('chapters', () => {
 	it('numbers scenes from 1 in book order', () => {
 		expect(chapters.get('Book/Scenes/Three.md')).toBe(3);
+	});
+	it('runs on from one book into the next for a whole series, and still knows book and chapter', () => {
+		const all = joinBooks([{ name: 'One', paths: ['1/a.md', '1/b.md'] }, { name: 'Empty', paths: [] }, { name: 'Two', paths: ['2/a.md'] }]);
+		expect(all.orderedPaths).toEqual(['1/a.md', '1/b.md', '2/a.md']);
+		expect([1, 2, 3].map(all.placeOf)).toEqual([{ book: 'One', chapter: 1 }, { book: 'One', chapter: 2 }, { book: 'Two', chapter: 1 }]);
+		expect([0, 4].map(all.placeOf)).toEqual([null, null]);
 	});
 	it('finds a mark through text, card or Codex sheet', () => {
 		expect(markChapter(text('planted', 'pv-bbbbbb'), lk)).toBe(3);
@@ -107,5 +113,20 @@ describe('setups on a card', () => {
 		]);
 		expect(setupsOnCard([a, b, c], 'g1', 'c2', lk).map((l) => l.setup.name)).toEqual(['The sword']);
 		expect(setupsOnCard([a, b, c], 'g2', 'c1', lk)).toEqual([]);
+	});
+});
+
+describe('aboutBook: which of a series’ setups a book’s Dashboard shows', () => {
+	const mark = (id: string): SetupMark => ({ stage: 'planted', target: { kind: 'card', gridId: id, cardId: 'c' }, quote: '' } as unknown as SetupMark);
+	const grids: Record<string, string> = { one: 'Saga/One/One.storygrid', two: 'Saga/Two/Two.storygrid' };
+	const placesOf = (m: SetupMark) => (m.target.kind === 'card' && grids[m.target.gridId] ? [grids[m.target.gridId]] : []);
+	const inOne = (p: string) => p.startsWith('Saga/One/');
+	it('any place in the book is enough; only another book’s places is not', () => {
+		expect(aboutBook([mark('two'), mark('one')], placesOf, inOne)).toBe(true);
+		expect(aboutBook([mark('two')], placesOf, inOne)).toBe(false);
+	});
+	it('no place yet, or places that are gone: never hidden', () => {
+		expect(aboutBook([], placesOf, inOne)).toBe(true);
+		expect(aboutBook([mark('gone')], placesOf, inOne)).toBe(true);
 	});
 });

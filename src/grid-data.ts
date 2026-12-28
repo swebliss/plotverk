@@ -4,12 +4,15 @@
 // Type-only import (erased at compile time — no runtime dependency cycle).
 import type { EntityKindSpec } from './entities/entity-kinds';
 import type { TextChangeRecord } from './utils/text-changes';
+import type { GatherRecord } from './utils/gather-records';
+import type { GridMoveRecord } from './utils/grid-moves';
 import type { CustomRelationshipType } from './utils/relations';
 import type { ModuleId, IntentId, WritingStyle, WritersPanelTab } from './modules';
 import type { SceneTree } from './utils/scene-tree';
 import type { FieldType, FieldConfig } from './entities/field-types';
 import type { ForceSettings } from './utils/force-sim';
 import type { TimelineAppearance } from './timeline/timeline-appearance';
+import type { PlotverkLook } from './utils/look';
 import type { StartMode } from './entities/start-mode';
 import type { ProseCoachSettings } from './prose/coach-settings';
 
@@ -302,6 +305,10 @@ export interface DashboardSettings {
 	 * history can undo / redo them. See utils/text-changes.ts.
 	 */
 	textChanges?: Record<string, TextChangeRecord[]>;
+	/** Several Plot Grid cards moved together, per project, with their Undo / Redo state (utils/grid-moves.ts). */
+	gridMoves?: Record<string, GridMoveRecord[]>;
+	/** Sheets gathered from the books into the series Codex, per series folder, with their Undo state (utils/gather-records.ts). */
+	gathers?: Record<string, GatherRecord[]>;
 }
 
 export type DashboardWidgetSlot = 'left' | 'right';
@@ -344,6 +351,8 @@ export interface StorygridSettings {
 	researchFieldTemplates: CharacterFieldTemplate[];
 	/** Field templates for 'event' and any user-defined custom kind, keyed by kind id. Created lazily. */
 	customKindFieldTemplates?: Record<string, CharacterFieldTemplate[]>;
+	/** Plotverk's own look (default), or following the writer's Obsidian theme. */
+	look: PlotverkLook;
 	cardBorderRadius: 'rounded' | 'square';
 	manuscriptHeadingSource: ManuscriptHeadingSource;
 	statusFrameEnabled: boolean;
@@ -470,6 +479,10 @@ export interface StorygridSettings {
 	/** Enable multi-book series architecture with two-tier navigation in the Writers Panel. */
 	isSeriesMode?: boolean;
 	/** Series metadata registry. Key: "series_<id>". */
+	/** Series (ids) whose "Gather sheets" line in the Codex the writer put away with "Not now". Settings keeps the action. */
+	gatherOfferHidden?: string[];
+	/** Series (ids) whose writer has read why sheets sit in the book folders, and chose. Shown once per series. */
+	gatherExplained?: string[];
 	seriesRegistry?: Record<string, SeriesRecord>;
 	/** Book metadata registry. Key: "book_<id>". */
 	bookRegistry?: Record<string, BookRecord>;

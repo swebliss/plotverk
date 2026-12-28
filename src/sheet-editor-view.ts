@@ -6,6 +6,7 @@ import { prepareSheetEdit, SheetEditWatch } from './entities/sheet-edit';
 import { t } from './i18n';
 import { EntitySheetForm, SheetFormOptions, SheetSaveHandler } from './modals/entity-sheet-form';
 import { EntityModal, SheetFormModal } from './modals/entity-modal';
+import { bottomClearance } from './ui/bottom-clearance';
 import { reportError, runSafely } from './utils/report-error';
 import { movedPath, movedRoot, onPathMove, PathMove } from './utils/project-move';
 
@@ -147,6 +148,8 @@ export class SheetEditorView extends ItemView {
 	private changedBar: HTMLElement | null = null;
 	/** Change events are handled one at a time, in order. */
 	private changeQueue: Promise<void> = Promise.resolve();
+	/** Watches this tab and Obsidian's status bar for size changes. */
+	private statusBarObserver: ResizeObserver | null = null;
 
 	constructor(leaf: WorkspaceLeaf, private readonly plugin: StorygridPlugin) {
 		super(leaf);
@@ -171,6 +174,14 @@ export class SheetEditorView extends ItemView {
 	}
 
 	async onOpen(): Promise<void> {
+		this.watchStatusBar();
+		// Dragged into a pop-out window (which has no status bar) or back again.
+		this.register(this.containerEl.onWindowMigrated(() => this.watchStatusBar()));
+		// Moved to another place without changing size, or a theme / snippet switched.
+		this.registerEvent(this.app.workspace.on('layout-change', () => this.clearStatusBar()));
+		this.registerEvent(this.app.workspace.on('css-change', () => this.clearStatusBar()));
+		this.register(() => this.statusBarObserver?.disconnect());
+
 		// The sheet renamed or moved elsewhere: this tab still knows it (so a
 		// second "Edit" finds it, and a restart brings it back).
 		// (Also when a folder above it moves.)
@@ -197,6 +208,37 @@ export class SheetEditorView extends ItemView {
 		this.registerEvent(this.app.vault.on('delete', (file) => {
 			if (file.path === this.sheetPath) this.sheetDeleted();
 		}));
+	}
+
+	/** Obsidian's status bar in the window this tab is in; pop-out windows have none. */
+	private statusBar(): HTMLElement | null {
+		return this.contentEl.doc.querySelector<HTMLElement>('.status-bar');
+	}
+
+	private watchStatusBar(): void {
+		this.statusBarObserver?.disconnect();
+		this.statusBarObserver = new ResizeObserver(() => this.clearStatusBar());
+		this.statusBarObserver.observe(this.contentEl);
+		const bar = this.statusBar();
+		// Its size changes with its contents, the theme, and being hidden or shown.
+		if (bar) this.statusBarObserver.observe(bar, { box: 'border-box' });
+		this.clearStatusBar();
+	}
+
+	/**
+	 * Obsidian's status bar floats over the bottom corner of the window, on top
+	 * of whatever tab is there. Measure how much of this tab it covers, so the
+	 * form's bottom buttons sit above it (styles.css: --sg-sheet-status-clearance).
+	 */
+	private clearStatusBar(): void {
+		const tab = this.contentEl.getBoundingClientRect();
+		// A tab in the background has no size: measured when it shows again.
+		if (tab.width === 0 || tab.height === 0) return;
+		const bar = this.statusBar()?.getBoundingClientRect();
+		const inTheWay = !!bar && bar.width > 0 && bar.height > 0
+			&& bar.left < tab.right && bar.right > tab.left && bar.bottom > tab.top;
+		const clearance = inTheWay ? bottomClearance(tab.bottom, tab.bottom, [bar.top], 0) : 0;
+		this.contentEl.setCssProps({ '--sg-sheet-status-clearance': `${clearance}px` });
 	}
 
 	private followSheetMove(next: string | null): void {

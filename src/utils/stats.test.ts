@@ -4,11 +4,22 @@ import {
 	startOfWeek,
 	startOfMonth,
 	startOfYear,
+	joinHistories,
 	sumSince,
 	summarizeStatuses,
 	parseWikilinkTargets,
 } from './stats';
 import { SceneCard } from '../grid-data';
+
+describe('joinHistories', () => {
+	test('adds up the days of every book, skips a book without a history, changes none of them', () => {
+		const one = { '2026-12-01': 100, '2026-12-02': 5 };
+		const two = { '2026-12-02': 20 };
+		expect(joinHistories([one, undefined, two])).toEqual({ '2026-12-01': 100, '2026-12-02': 25 });
+		expect(one).toEqual({ '2026-12-01': 100, '2026-12-02': 5 });
+		expect(joinHistories([])).toEqual({});
+	});
+});
 
 describe('countWords', () => {
 	test('counts plain prose', () => {

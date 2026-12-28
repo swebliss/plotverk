@@ -1,13 +1,13 @@
 import { App, SuggestModal, TFile } from 'obsidian';
 import { EntityKind, getKindSpec } from '../entities/entity-kinds';
-import { listEntities, EntityInfo } from '../entities/entity-manager';
+import { listSharedEntitiesOf, sheetPlaceLabels, EntityInfo } from '../entities/entity-manager';
 
 interface Sentinel { sentinel: true; kind: EntityKind }
 type PickItem = EntityInfo | Sentinel;
 
 /**
  * Reusable codex entity picker. Lists entities of one or more kinds with
- * fuzzy search. An optional "+ New [kind]..." sentinel lets callers open
+ * fuzzy search: the whole series' for a book in a series, else the project's. An optional "+ New [kind]..." sentinel lets callers open
  * EntityModal for quick inline creation — the caller handles the creation
  * logic (this modal stays dependency-free of EntityModal).
  */
@@ -16,13 +16,16 @@ export class EntityPickerModal extends SuggestModal<PickItem> {
 	private readonly onSelect: (file: TFile) => void;
 	private readonly onNew: ((kind: EntityKind) => void) | null;
 	private readonly allItems: PickItem[];
+	/** Where a sheet lives (the series or a book), for sheets that share their name. */
+	private readonly places: Map<string, string>;
 
 	constructor(
 		app: App,
 		projectRoot: string,
 		kinds: EntityKind | EntityKind[],
 		onSelect: (file: TFile) => void,
-		onNew?: (kind: EntityKind) => void
+		onNew?: (kind: EntityKind) => void,
+		placeholder?: string,
 	) {
 		super(app);
 		this.kinds = Array.isArray(kinds) ? kinds : [kinds];
@@ -33,14 +36,11 @@ export class EntityPickerModal extends SuggestModal<PickItem> {
 			this.kinds.length === 1
 				? getKindSpec(this.kinds[0]).singular.toLowerCase()
 				: 'entity';
-		this.setPlaceholder(`Search for a ${label}…`);
+		this.setPlaceholder(placeholder ?? `Search for a ${label}…`);
 
 		// Load and sort entities across all requested kinds
-		const entities: EntityInfo[] = [];
-		for (const k of this.kinds) {
-			entities.push(...listEntities(app, projectRoot, k));
-		}
-		entities.sort((a, b) => a.name.localeCompare(b.name));
+		const entities = listSharedEntitiesOf(app, projectRoot, this.kinds);
+		this.places = sheetPlaceLabels(app, projectRoot, entities);
 
 		// Sentinel items (one per kind) sit above entities when onNew is provided
 		const sentinels: PickItem[] = onNew
@@ -73,6 +73,8 @@ export class EntityPickerModal extends SuggestModal<PickItem> {
 		if (this.kinds.length > 1) {
 			nameRow.createSpan({ cls: 'sg-entity-picker-kind-tag', text: spec.singular });
 		}
+		const place = this.places.get(item.file.path);
+		if (place) nameRow.createSpan({ cls: 'sg-entity-picker-kind-tag', text: place });
 		if (item.facts.length > 0) {
 			el.createDiv({
 				cls: 'sg-entity-picker-facts',

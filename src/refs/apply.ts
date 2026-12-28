@@ -10,15 +10,20 @@ import { buildEntityWikilink } from './references';
  * Candidates must not overlap (findMentions guarantees this).
  * Processing is done end→start so inserting a wikilink at offset N does
  * not shift the offsets of candidates that start before N.
+ * `linkFor` builds the link (by default the plain name).
  */
-export function applySpans(text: string, confirmed: MentionCandidate[]): string {
+export function applySpans(
+    text: string,
+    confirmed: MentionCandidate[],
+    linkFor: (notePath: string, display: string) => string = buildEntityWikilink,
+): string {
     if (!confirmed.length) return text;
 
     const sorted = [...confirmed].sort((a, b) => b.start - a.start);
 
     let result = text;
     for (const span of sorted) {
-        const link = buildEntityWikilink(span.notePath, span.matchedName);
+        const link = linkFor(span.notePath, span.matchedName);
         result = result.slice(0, span.start) + link + result.slice(span.end);
     }
     return result;

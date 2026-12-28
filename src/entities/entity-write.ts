@@ -337,16 +337,19 @@ export interface RelationshipsFieldEdit {
  *
  * Only that one section is handed to `applyFields`, so every other byte of the
  * body survives (no retitle, no other field rewritten). Returns null when the
- * file is not a Plotverk sheet or nothing changed. A sheet with no
+ * file is not a Plotverk sheet or nothing changed. `folderKind` is what a note
+ * made by hand counts as (the Codex folder it sits in). A sheet with no
  * Relationships field gets one, the same way the sheet editor would add it.
  */
 export function editRelationshipsField(
 	content: string,
 	fileBasename: string,
 	edit: (value: string, elsewhere: RelationLine[]) => string,
+	folderKind: EntityKind | null = null,
 ): RelationshipsFieldEdit | null {
 	const parsed = parseEntityDocument(content, fileBasename);
-	if (!parsed.kind) return null;
+	const kind = parsed.kind ?? folderKind;
+	if (!kind) return null;
 	const fields = [...parsed.fields];
 	// The Relationships field itself first; "Relationship Arc" only when there is no such field.
 	// Under whatever name the writer gave it (Relationships renamed "Relações").
@@ -364,7 +367,7 @@ export function editRelationshipsField(
 	const bodyDoc = parseBody(body);
 	// Keep the sheet's own line endings inside the section too.
 	const sectionValue = value.replace(/\r?\n/g, bodyDoc.eol);
-	const doc = applyFields(bodyDoc, [{ ...field, value: sectionValue }], parsed.kind);
+	const doc = applyFields(bodyDoc, [{ ...field, value: sectionValue }], kind);
 	return { content: frontmatter + renderBody(doc), value, key: slugsForLabels(fields.map((f) => f.label))[idx] };
 }
 
@@ -393,10 +396,11 @@ export async function updateEntityRelationships(
 	app: App,
 	file: TFile,
 	edit: (value: string, elsewhere: RelationLine[]) => string,
+	folderKind: EntityKind | null = null,
 ): Promise<boolean> {
 	let result: RelationshipsFieldEdit | null = null;
 	await processKeepingText(app, file, (content) => {
-		result = editRelationshipsField(content, file.basename, edit);
+		result = editRelationshipsField(content, file.basename, edit, folderKind);
 		return result ? result.content : content;
 	});
 	const done = result as RelationshipsFieldEdit | null;

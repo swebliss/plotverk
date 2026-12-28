@@ -18,7 +18,7 @@ let lastMouseY = 0;
 export class EntityPopover {
 	private el: HTMLDivElement;
 	private hideTimer: number | null = null;
-	private currentEntityId: string | null = null;
+	private currentPath: string | null = null;
 
 	constructor(private readonly plugin: StorygridPlugin) {
 		this.el = activeDocument.body.createDiv({ cls: 'sg-entity-popover' });
@@ -29,7 +29,7 @@ export class EntityPopover {
 
 	show(entity: EntityInfo, anchorRect: DOMRect, anchorEl?: HTMLElement): void {
 		this.cancelHide();
-		if (this.currentEntityId === entity.entityId && this.el.style.display !== 'none') {
+		if (this.currentPath === entity.file.path && this.el.style.display !== 'none') {
 			// Same entity, but possibly a different link to it (the same character
 			// can be mentioned twice on a page). Skip the rebuild — the contents are
 			// identical — but re-run positioning, otherwise the popover stays parked
@@ -37,7 +37,7 @@ export class EntityPopover {
 			this.position(anchorRect);
 			return;
 		}
-		this.currentEntityId = entity.entityId;
+		this.currentPath = entity.file.path;
 		this.build(entity);
 		this.position(anchorRect);
 
@@ -60,7 +60,7 @@ export class EntityPopover {
 		this.cancelHide();
 		this.hideTimer = window.setTimeout(() => {
 			this.el.hide();
-			this.currentEntityId = null;
+			this.currentPath = null;
 		}, HIDE_DELAY_MS);
 	}
 
@@ -164,10 +164,9 @@ export function registerEntityHover(plugin: StorygridPlugin): void {
 		const resolved = plugin.app.metadataCache.getFirstLinkpathDest(linktext, sourcePath);
 		if (!resolved) return;
 
-		const entityId = plugin.referenceIndex.getEntityIdForPath(resolved.path);
-		if (!entityId) return;
+		if (!plugin.referenceIndex.getEntityIdForPath(resolved.path)) return;
 
-		const entity = plugin.entityIndex.getAllEntities().find((en) => en.entityId === entityId);
+		const entity = plugin.entityIndex.getAllEntities().find((en) => en.file.path === resolved.path);
 		if (!entity) return;
 
 		popover.show(entity, link.getBoundingClientRect(), link);

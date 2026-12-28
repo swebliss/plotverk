@@ -1,4 +1,6 @@
 import { mergeTextChanges, remapTextChangePaths, TextChangeRecord } from './text-changes';
+import { GatherRecord, mergeGathers, remapGatherPaths } from './gather-records';
+import { mergeGridMoves, remapGridMovePaths, GridMoveRecord } from './grid-moves';
 import type { DashboardSettings, StorygridSettings, StreakData, TodoItem } from '../grid-data';
 import { collectDocPaths, renameDocPath } from './scene-tree';
 import type { SceneTree, SceneTreeNode } from './scene-tree';
@@ -124,6 +126,15 @@ export function followPathMoves(path: string, mark: number): string {
 	return now;
 }
 
+/** Like `followPathMoves`, for a PROJECT folder: also when only its grid file moved, and the project with it. */
+export function followRootMoves(root: string, mark: number): string {
+	let now = root;
+	for (let i = Math.max(0, mark - moveLogDropped); i < moveLog.length; i++) {
+		now = movedRoot(now, moveLog[i]) ?? now;
+	}
+	return now;
+}
+
 export function onPathMove(handler: (move: PathMove) => void): () => void {
 	const listener = (e: Event): void => handler((e as CustomEvent<PathMove>).detail);
 	plotverkEvents.addEventListener(PATHS_MOVED_EVENT, listener);
@@ -197,7 +208,7 @@ function mergeTree(kept: SceneTree, moved: SceneTree): SceneTree {
 }
 
 type RootMaps = {
-	[K in 'goals' | 'todos' | 'typedWords' | 'streaks' | 'celebratedGoals' | 'skippedWords' | 'sceneOrder' | 'sceneTree' | 'quietLeftOut' | 'textChanges']:
+	[K in 'goals' | 'todos' | 'typedWords' | 'streaks' | 'celebratedGoals' | 'skippedWords' | 'sceneOrder' | 'sceneTree' | 'quietLeftOut' | 'textChanges' | 'gridMoves' | 'gathers']:
 		{ merge: (kept: never, moved: never) => unknown }
 };
 
@@ -212,6 +223,8 @@ const ROOT_MAPS: RootMaps = {
 	sceneTree: { merge: mergeTree },
 	quietLeftOut: { merge: mergeList },
 	textChanges: { merge: mergeTextChanges },
+	gridMoves: { merge: mergeGridMoves },
+	gathers: { merge: mergeGathers },
 };
 
 /**
@@ -270,6 +283,14 @@ function patchDashboardPaths(dash: DashboardSettings, move: PathMove): string[] 
 	for (const [root, records] of Object.entries(dash.textChanges ?? {})) {
 		if (!Array.isArray(records)) continue;
 		if (remapTextChangePaths(records, (p) => movedPath(p, move) ?? p)) touched.add(root);
+	}
+	for (const [root, records] of Object.entries(dash.gridMoves ?? {})) {
+		if (!Array.isArray(records)) continue;
+		if (remapGridMovePaths(records, (p) => movedPath(p, move) ?? p)) touched.add(root);
+	}
+	// Folders only: see remapGatherPaths.
+	if (move.isFolder) for (const [root, records] of Object.entries(dash.gathers ?? {})) {
+		if (Array.isArray(records) && remapGatherPaths(records, (p) => movedPath(p, move) ?? p)) touched.add(root);
 	}
 	for (const [root, tree] of Object.entries(dash.sceneTree ?? {})) {
 		if (!Array.isArray(tree)) continue;
@@ -380,6 +401,8 @@ interface PathCarryingSlice {
 	sceneTree?: SceneTree;
 	quietLeftOut?: string[];
 	textChanges?: TextChangeRecord[];
+	gridMoves?: GridMoveRecord[];
+	gathers?: GatherRecord[];
 }
 
 /**
@@ -412,6 +435,16 @@ export function rebaseSlicePaths<T extends PathCarryingSlice>(
 		const copy = JSON.parse(JSON.stringify(slice.textChanges)) as TextChangeRecord[];
 		remapTextChangePaths(copy, map);
 		out.textChanges = copy;
+	}
+	if (Array.isArray(slice.gridMoves)) {
+		const copy = JSON.parse(JSON.stringify(slice.gridMoves)) as GridMoveRecord[];
+		remapGridMovePaths(copy, map);
+		out.gridMoves = copy;
+	}
+	if (Array.isArray(slice.gathers)) {
+		const copy = JSON.parse(JSON.stringify(slice.gathers)) as GatherRecord[];
+		remapGatherPaths(copy, map);
+		out.gathers = copy;
 	}
 	return out;
 }

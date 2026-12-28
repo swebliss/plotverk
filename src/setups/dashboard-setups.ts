@@ -1,9 +1,10 @@
 import { App, TFile } from 'obsidian';
 import { t } from '../i18n';
 import { setPhosphorIcon } from '../utils/icons';
-import { summarizeSetup } from './book-order';
+import { PlaceLookups, summarizeSetup } from './book-order';
 import { DashFact, DashRow, dashboardSetups } from './dashboard-rows';
 import type { SetupPlaces } from './setup-places';
+import type { SetupMark } from './setup-marks';
 import { readSetup } from './setup-store';
 import { STAGE_ICON, stageWord } from './stage';
 
@@ -12,6 +13,8 @@ export interface DashSetupsHost {
 	root: string;
 	/** The book's setup sheets (Codex kind 'setup'). */
 	sheets: Array<{ file: TFile; name: string }>;
+	/** A book in a series: is this setup from the shared Codex about this book? (Left out: every sheet counts.) */
+	about?: (file: TFile, marks: readonly SetupMark[], lookups: PlaceLookups) => boolean;
 	places: SetupPlaces;
 	openSheet: (file: TFile) => void;
 	openBoard: () => void;
@@ -56,16 +59,19 @@ interface DashItem {
  * (folded at first, remembered).
  */
 export async function renderDashboardSetups(sec: HTMLElement, host: DashSetupsHost): Promise<void> {
-	if (host.sheets.length === 0) {
+	const showEmpty = () => {
 		const empty = sec.createDiv({ cls: 'sg-dash-setups-empty' });
 		setPhosphorIcon(empty.createSpan({ cls: 'sg-dash-setups-empty-icon' }), 'plant', '•');
 		empty.createEl('p', { text: t('setups.board.empty') });
-		return;
-	}
-	const lookups = await host.places.lookups(host.root);
+	};
+	if (host.sheets.length === 0) return showEmpty();
+	const lookups = await host.places.lookups(host.root, { whole: true });
 	if (!sec.isConnected) return;
-	const items: DashItem[] = host.sheets.map(({ file, name }) => {
-		const info = readSetup(host.app, file, name);
+	const setups = host.sheets
+		.map(({ file, name }) => ({ file, name, info: readSetup(host.app, file, name) }))
+		.filter(({ file, info }) => !host.about || host.about(file, info.marks, lookups));
+	if (setups.length === 0) return showEmpty();
+	const items: DashItem[] = setups.map(({ file, name, info }) => {
 		return { file, name, state: info.state, later: info.later, summary: summarizeSetup(info.marks, info.state, lookups) };
 	});
 	// "Where you are writing now": the furthest chapter with text in it.
@@ -129,7 +135,7 @@ export async function renderDashboardSetups(sec: HTMLElement, host: DashSetupsHo
 	const list = body.createDiv({ cls: 'sg-dash-setups-list' });
 	list.id = `sg-dash-setups-list-${Math.random().toString(36).slice(2, 8)}`;
 	fold.setAttribute('aria-controls', list.id);
-	for (const row of data.rows) renderRow(list, row, host);
+	for (const row of data.rows) renderRow(list, row, host, lookups.placeOf);
 	if (data.letGo > 0) list.createDiv({ cls: 'sg-dash-setups-rest', text: t('setups.dash.letGo', { n: data.letGo }) });
 	const set = (o: boolean) => {
 		open = o;
@@ -148,10 +154,13 @@ export async function renderDashboardSetups(sec: HTMLElement, host: DashSetupsHo
 	});
 }
 
-function renderRow(list: HTMLElement, row: DashRow<DashItem>, host: DashSetupsHost): void {
+/** Which book, and which chapter of it, a running chapter number is (a whole series only). */
+type PlaceOf = (n: number) => { book: string; chapter: number } | null;
+
+function renderRow(list: HTMLElement, row: DashRow<DashItem>, host: DashSetupsHost, placeOf?: PlaceOf): void {
 	const s = row.setup;
 	// Only planned so far: say it is not written yet rather than "Planted".
-	const fact = row.fact.kind === 'stage' && !s.summary.writtenYet && s.summary.nextPlan ? t('setups.plan.notWritten') : factText(row.fact, s.state);
+	const fact = row.fact.kind === 'stage' && !s.summary.writtenYet && s.summary.nextPlan ? t('setups.plan.notWritten') : factText(row.fact, s.state, placeOf);
 	const el = list.createEl('button', {
 		cls: 'sg-dash-setups-row',
 		attr: { type: 'button', 'aria-label': t('setups.dash.rowAria', { name: s.name, fact }) },
@@ -164,7 +173,9 @@ function renderRow(list: HTMLElement, row: DashRow<DashItem>, host: DashSetupsHo
 	el.addEventListener('click', () => host.openSheet(s.file));
 }
 
-function factText(fact: DashFact, state: DashItem['state']): string {
+function factText(fact: DashFact, state: DashItem['state'], placeOf?: PlaceOf): string {
+	const at = fact.kind === 'paid' && fact.chapter !== null ? placeOf?.(fact.chapter) : null;
+	if (at) return t('setups.place.inBook', { place: t('setups.dash.paidIn', { n: at.chapter }), book: at.book });
 	switch (fact.kind) {
 		case 'paid': return fact.chapter !== null ? t('setups.dash.paidIn', { n: fact.chapter }) : stageWord(state);
 		case 'later': return t('setups.forLaterBook');

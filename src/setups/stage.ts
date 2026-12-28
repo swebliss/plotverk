@@ -1,6 +1,7 @@
 import { t } from '../i18n';
 import { setPhosphorIcon } from '../utils/icons';
 import { SetupStage, SetupState } from './setup-marks';
+import { splitSeriesChapter } from './book-order';
 import type { NextPlan } from './book-order';
 
 /** The one icon for each stage — the same everywhere setups appear. */
@@ -31,21 +32,28 @@ export function stageWord(state: SetupState): string {
 	return t(`setups.stage.${state}`);
 }
 
-/** "Chapter 14", or "Ch. 14" on a small surface (a card, a picker row). */
-export function chapterWord(n: number, short = false): string {
+/**
+ * "Chapter 14", or "Ch. 14" on a small surface (a card, a picker row).
+ * With `books` (a series' shared Codex): "Chapter 14, Book Two".
+ */
+export function chapterWord(n: number, short = false, books?: readonly string[]): string {
+	if (books) {
+		const at = splitSeriesChapter(n);
+		return t('setups.place.inBook', { place: chapterWord(at.chapter, short), book: books[at.book] ?? '' });
+	}
 	return t(short ? 'setups.place.chapterShort' : 'setups.place.chapter', { n });
 }
 
 /** "Reminded in Chapter 14" ("in Ch. 14" when short), or just "Reminded" when the place is not in the book. */
-export function stageLine(state: SetupState, chapter: number | null, short = false): string {
+export function stageLine(state: SetupState, chapter: number | null, short = false, books?: readonly string[]): string {
 	const word = stageWord(state);
 	if (chapter === null || state === 'let-go') return word;
-	return `${word} ${t('setups.sheet.inPlace', { place: chapterWord(chapter, short) })}`;
+	return `${word} ${t('setups.sheet.inPlace', { place: chapterWord(chapter, short, books) })}`;
 }
 
 /** "Payoff planned for Chapter 12" ("Ch. 12" when short), or for the card's / event's name when it has no chapter yet. */
 export function planLine(plan: NextPlan, short = false): string {
-	const place = plan.chapter !== null ? chapterWord(plan.chapter, short) : plan.label || '…';
+	const place = plan.chapter !== null ? chapterWord(plan.chapter, short, plan.books) : plan.label || '…';
 	return t(`setups.plan.${plan.stage}`, { place });
 }
 

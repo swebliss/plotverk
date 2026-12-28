@@ -1,6 +1,6 @@
 import { App, TAbstractFile, TFile, TFolder } from 'obsidian';
 import { EntityKind, getCodexKindOrder, getKindSpec, hasKind } from './entity-kinds';
-import { CODEX_FOLDER, entityFolderPath } from './entity-manager';
+import { CODEX_FOLDER, entityFolderPath, kindOfCodexFolder } from './entity-manager';
 import { parseEntityDocument } from './entity-parse';
 import { writeSheetImages } from './entity-write';
 import {
@@ -125,14 +125,7 @@ function kindFromFrontmatter(app: App, file: TFile): EntityKind | null {
  */
 function kindAtPath(app: App, file: TFile, path: string): EntityKind | null {
 	const fm = kindFromFrontmatter(app, file);
-	if (fm) return fm;
-	const slash = path.lastIndexOf('/');
-	const parent = slash === -1 ? '' : path.slice(0, slash);
-	for (const kind of getCodexKindOrder()) {
-		const folder = entityFolderPath('', kind);
-		if (parent === folder || parent.endsWith(`/${folder}`)) return kind;
-	}
-	return null;
+	return fm ?? kindOfCodexFolder(path, null);
 }
 
 function basenameOf(path: string): string {

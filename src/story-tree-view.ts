@@ -4,7 +4,7 @@ import { getCodexKindOrder, getKindSpec } from './entities/entity-kinds';
 import { createEntityFile, findCodexScopes, StoryProject } from './entities/entity-manager';
 import { parseEntityDocument } from './entities/entity-parse';
 import { openSheetEditor } from './sheet-editor-view';
-import { followPathMoves, pathMoveMark } from './utils/project-move';
+import { followRootMoves, pathMoveMark } from './utils/project-move';
 import { GROUP_KINDS, RelEntity, RelationshipType, buildCustomRegistry, buildRelationGraph, fieldsToRelationSections, groupRoleOf, parseRelationLines, relationChoices } from './utils/relations';
 import { buildTreeData, layoutTreeBlocks, restrictTreeData, computeUnions, coupleStatus, CoupleStatus, initialsOf, isFamilyGroup, lifeFactsFromFields, wrapName, LifeFacts, TreeBlock, TreeMode, TreeData, TreeEdge, TreeNode, TreeNote, TreePosition } from './utils/story-tree';
 import { t } from './i18n';
@@ -421,7 +421,7 @@ export class StoryTreeController {
 
 		const jobs: Array<Promise<RelEntity | null>> = [];
 		for (const kind of getCodexKindOrder()) {
-			for (const info of this.plugin.entityIndex.list(scopeRoot, kind)) {
+			for (const info of this.plugin.entityIndex.listShared(scopeRoot, kind)) {
 				jobs.push(
 					this.app.vault.cachedRead(info.file).then((text) => {
 						const parsed = parseEntityDocument(text, info.file.basename);
@@ -553,7 +553,7 @@ export class StoryTreeController {
 			async (name, fields, aliases, start) => {
 				let file: TFile;
 				try {
-					file = await createEntityFile(this.app, followPathMoves(projectRoot, moveMark), 'character', name, fields, aliases, start?.cleanSlate);
+					file = await createEntityFile(this.app, followRootMoves(projectRoot, moveMark), 'character', name, fields, aliases, start?.cleanSlate);
 				} catch (err) {
 					// Nothing back: the sheet editor stays open with the writer's work.
 					new Notice(t('codex.notice.createFailed', { kind: 'character', msg: err instanceof Error ? err.message : '' }));

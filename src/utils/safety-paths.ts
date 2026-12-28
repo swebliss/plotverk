@@ -29,6 +29,8 @@ export const GRID_BACKUPS_DIR = 'Grid backups';
 export const SCENE_SNAPSHOTS_DIR = 'Scene snapshots';
 /** Snapshots of linked documents outside any Scenes folder — kept apart so a note can never share a scene's history. */
 export const NOTE_SNAPSHOTS_DIR = 'Note snapshots';
+/** Copies made before sheets are gathered into a series' Codex (or moved back). Never pruned. */
+export const GATHER_BACKUPS_DIR = 'Gather backups';
 export const PROJECT_DATA_FILE = 'Project data.json';
 export const BOOK_ORDER_FILE = 'Book order.md';
 export const README_FILE = 'What is this folder.md';
@@ -60,7 +62,7 @@ export function safetyFolderFor(projectRoot: string): string {
  */
 const SAFETY_PATH_RE = new RegExp(
 	`(?:^|/)${anyCase(SAFETY_FOLDER_NAME)}/(?:` +
-		`(?:${GRID_BACKUPS_DIR}|${SCENE_SNAPSHOTS_DIR}|${NOTE_SNAPSHOTS_DIR})(?:$|/.*)` +
+		`(?:${GRID_BACKUPS_DIR}|${SCENE_SNAPSHOTS_DIR}|${NOTE_SNAPSHOTS_DIR}|${GATHER_BACKUPS_DIR})(?:$|/.*)` +
 		`|${escapeRe(stem(PROJECT_DATA_FILE))}[^/]*\\.json$` +
 		`|${escapeRe(stem(BOOK_ORDER_FILE))}[^/]*\\.md$` +
 		`|${escapeRe(README_FILE)}$` +

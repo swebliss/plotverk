@@ -215,11 +215,13 @@ export class AliasFollow {
 
 	/** Notes in the sheet's project that link to it, with how many links show the old word. */
 	private async findPlaces(sheet: TFile, rename: AliasRename): Promise<FoundFile[]> {
+		// A book in a series: notes in every book of it can name this entry.
 		const root = this.rootOf(sheet);
+		const holds = (src: string) => !root || src.startsWith(`${root}/`) || this.plugin.entityIndex.inScope(root, src);
 		const out: FoundFile[] = [];
 		for (const [src, dests] of Object.entries(this.app.metadataCache.resolvedLinks)) {
 			if (!dests || !dests[sheet.path]) continue;
-			if (isSafetyNetPath(src) || (root && !src.startsWith(`${root}/`))) continue;
+			if (isSafetyNetPath(src) || !holds(src)) continue;
 			const file = this.app.vault.getAbstractFileByPath(src);
 			if (!(file instanceof TFile) || file.extension !== 'md') continue;
 			const text = await this.currentText(file);

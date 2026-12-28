@@ -588,3 +588,12 @@ describe('review fixes: nothing the writer added is lost', () => {
 		expect(taken).toEqual(['- Grandchild: [[Mara Ferrow|Mara]] (intensity 9, epoch The Flood)']);
 	});
 });
+
+test('a rank between a person and a town, or a kind of the writer’s own, writes nothing back: never the wrong way round', () => {
+	for (const targetKind of ['clan', 'settlement', 'region', 'location']) {
+		for (const word of ['Member', 'Leader', 'Ruler', 'Commander']) expect([word, targetKind, mirrorWord(word, { ownerKind: 'character', targetKind })]).toEqual([word, targetKind, null]);
+		expect(mirrorWord('Leader', { ownerKind: targetKind, targetKind: 'character' })).toBeNull();
+	}
+	expect(mirrorWord('Member', { ownerKind: 'character', targetKind: 'faction' })).toBe('Member');
+	expect(mirrorWord('Ruler', { ownerKind: 'character', targetKind: 'character' })).toBe('Vassal');
+});

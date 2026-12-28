@@ -190,18 +190,27 @@ export async function restoreSceneSnapshot(app: App, scenePath: string, snapshot
 	await app.vault.modify(file, restored);
 }
 
-/** Snapshot every scene document under a project's Scenes folder. Returns how many actually changed. */
-export async function snapshotProjectNow(app: App, projectRoot: string): Promise<number> {
-	const prefix = projectRoot ? `${projectRoot}/Scenes/` : 'Scenes/';
-	let count = 0;
+/** What "Snapshot project now" did, scene by scene. */
+export interface ProjectSnapshotResult {
+	written: number;
+	/** The newest snapshot already held exactly this text. */
+	same: number;
+	failed: number;
+}
+
+/** Snapshot every scene document in the Scenes folder of each of these project folders (all the books, for a series). */
+export async function snapshotProjectNow(app: App, projectRoots: readonly string[]): Promise<ProjectSnapshotResult> {
+	const prefixes = projectRoots.map((root) => (root ? `${root}/Scenes/` : 'Scenes/'));
+	const result: ProjectSnapshotResult = { written: 0, same: 0, failed: 0 };
 	for (const file of app.vault.getMarkdownFiles()) {
-		if (!file.path.startsWith(prefix) || isSafetyNetPath(file.path)) continue;
+		if (!prefixes.some((p) => file.path.startsWith(p)) || isSafetyNetPath(file.path)) continue;
 		try {
 			const content = await app.vault.read(file);
-			if (await writeSceneSnapshot(app, file.path, content, 'manual')) count++;
+			result[await snapshotScene(app, file.path, content, 'manual')]++;
 		} catch {
-			// Unreadable file — skip it, keep going for the rest of the project.
+			// Unreadable file: the writer is told afterwards, and the other scenes go on.
+			result.failed++;
 		}
 	}
-	return count;
+	return result;
 }

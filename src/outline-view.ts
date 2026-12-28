@@ -1,5 +1,5 @@
 import { plotverkEvents } from './utils/plotverk-events';
-import { followPathMoves, movedPath, onPathMove, pathMoveMark } from './utils/project-move';
+import { followRootMoves, movedPath, onPathMove, pathMoveMark } from './utils/project-move';
 import { ItemView, WorkspaceLeaf, TFile, TFolder, TAbstractFile, Notice, Menu, Platform, MarkdownView, ViewStateResult } from 'obsidian';
 import type StorygridPlugin from './main';
 import { onSettingsChanged } from './utils/obsidian-internals';
@@ -354,7 +354,10 @@ export class StorygridOutlineView extends ItemView {
 	 *  No-op guard: clicking the same node twice in a row (e.g. on the Connections
 	 *  Map) would otherwise re-render the whole panel for no visible change — a
 	 *  blink with nothing to show for it. */
-	async showEntityPreview(projectRoot: string, entityPath: string): Promise<void> {
+	async showEntityPreview(fromRoot: string, entityPath: string): Promise<void> {
+		// The World tab of a book in a series shows the series' shared Codex: use that same folder here,
+		// or the tab would drop the preview again as "another project".
+		const projectRoot = this.plugin.entityIndex.scopeFor(fromRoot).home;
 		const alreadyShowing =
 			this.activeTab === 'world' &&
 			this._worldPreviewRoot === projectRoot &&
@@ -2101,7 +2104,7 @@ const list = body.createDiv({ cls: 'sg-outline-list' });
 			const kindsInGroup = group.kinds.map((kind) => ({
 				kind,
 				spec: getKindSpec(kind),
-				entities: this.plugin.entityIndex.list(projectRoot, kind),
+				entities: this.plugin.entityIndex.listShared(projectRoot, kind),
 			}));
 			const groupTotal = kindsInGroup.reduce((sum, k) => sum + k.entities.length, 0);
 
@@ -2231,7 +2234,7 @@ const list = body.createDiv({ cls: 'sg-outline-list' });
 		openSheetEditor(this.app, kind, '', [], async (name, fields, aliases, start) => {
 			let file: TFile;
 			try {
-				file = await createEntityFile(this.app, followPathMoves(projectRoot, moveMark), kind, name, fields, aliases, start?.cleanSlate);
+				file = await createEntityFile(this.app, followRootMoves(projectRoot, moveMark), kind, name, fields, aliases, start?.cleanSlate);
 			} catch (err) {
 				// Nothing back: the sheet editor stays open with the writer's work.
 				new Notice(i18n('outline.notice.entityCreateError', { kind, error: err instanceof Error ? err.message : '' }));
@@ -2240,7 +2243,7 @@ const list = body.createDiv({ cls: 'sg-outline-list' });
 			// The sheet exists. From here a hiccup is reported, never a reason to save again (a second copy).
 			try {
 				new Notice(i18n('outline.notice.entityCreated', { kind: getKindSpec(kind).singular, name: file.basename }));
-				await this.plugin.openCodex(followPathMoves(projectRoot, moveMark), file.path);
+				await this.plugin.openCodex(followRootMoves(projectRoot, moveMark), file.path);
 			} catch (err) {
 				reportError(err);
 			}

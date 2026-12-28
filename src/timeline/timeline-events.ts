@@ -6,6 +6,8 @@ import { GREGORIAN_CALENDAR, parseStoryDate, storyDateToAbsoluteDay } from './ca
 import type { CalendarDef, StoryDate } from './timeline-data';
 import { EVENT_HOW_LONG } from '../entities/entity-kinds';
 import { builtInFrontmatterValue } from '../entities/entity-parse';
+import { kindInProject, projectRoots, sheetPlaceLabels } from '../entities/entity-manager';
+import { bookHolds, codexScopeFor, liveSeriesSettings, scopeHoldsPath } from '../entities/series-scope';
 
 /** 'era' = an Event sheet whose How Long is "An era": a soft band behind the timeline, never a badge or bar (see timeline-eras.ts). */
 export type TimelineEventKind = 'event' | 'era' | 'character-born' | 'character-died';
@@ -29,6 +31,12 @@ export interface TimelineEvent {
 	ongoing?: boolean;
 	kind: TimelineEventKind;
 	file: TFile;
+	/**
+	 * A character whose sheet sits outside this timeline's own folder (the series
+	 * Codex, or another book). Drawn, but it never changes the saved years of
+	 * this timeline, nor how far an ongoing event reaches.
+	 */
+	elsewhere?: true;
 }
 
 /**
@@ -47,11 +55,6 @@ export interface TimelineCollection {
 	undated: UndatedTimelineEvent[];
 	/** Dated eras (kind 'era') — kept apart from `dated` so nothing that lays out badges and bars ever sees them. An undated era sits on the Undated shelf like any event. */
 	eras: TimelineEvent[];
-}
-
-function inProjectScope(path: string, projectRoot: string): boolean {
-	if (!projectRoot) return true;
-	return path === projectRoot || path.startsWith(projectRoot + '/');
 }
 
 /** Pure classification of one Codex sheet's `storygrid-type` + dateable raw frontmatter values — no Obsidian imports, so the dated/undated split is unit-testable without a metadataCache. */
@@ -129,7 +132,8 @@ export function classifyEntity(
 
 /**
  * Every dateable entity in a project: Event sheets' `date`/`end-date` fields,
- * and Character sheets' `born`/`died` fields (slugForLabel('Date') = 'date',
+ * and Character sheets' `born`/`died` fields. A book in a series draws its own
+ * events, and the births and deaths of every character the series shares (slugForLabel('Date') = 'date',
  * slugForLabel('End Date') = 'end-date', slugForLabel('Born') = 'born',
  * slugForLabel('Died') = 'died' — see entities/field-types.ts:slugForLabel).
  * Event sheets with no parseable date come back separately in `undated`, for
@@ -141,12 +145,20 @@ export function collectTimelineData(app: App, projectRoot: string, calendar: Cal
 	const dated: TimelineEvent[] = [];
 	const undated: UndatedTimelineEvent[] = [];
 	const eras: TimelineEvent[] = [];
+	const people: Array<{ name: string; file: TFile; born: StoryDate | null; died: StoryDate | null; elsewhere?: true }> = [];
+	const scope = codexScopeFor(projectRoot, liveSeriesSettings());
+	const roots = projectRoots(app);
+	const ownNote = bookHolds(projectRoot, liveSeriesSettings());
 	for (const file of app.vault.getMarkdownFiles()) {
-		if (!inProjectScope(file.path, projectRoot)) continue;
-		const fm = app.metadataCache.getFileCache(file)?.frontmatter;
-		if (!fm) continue;
+		const own = ownNote(file.path);
+		if (!own && scope.seriesId === null) continue;
+		// A note made by hand in Codex/Events or Codex/Characters is one too.
+		const kind = kindInProject(app, file, roots);
+		if (kind !== 'event' && kind !== 'character') continue;
+		const fm = app.metadataCache.getFileCache(file)?.frontmatter ?? {};
+		if (!own && (kind !== 'character' || !scopeHoldsPath(scope, file.path, roots))) continue;
 
-		const result = classifyEntity(fm['storygrid-type'], fm['date'], builtInFrontmatterValue(fm, 'Born'), builtInFrontmatterValue(fm, 'Died'), fm['end-date'], calendar, fm['how-long']);
+		const result = classifyEntity(kind, fm['date'], builtInFrontmatterValue(fm, 'Born'), builtInFrontmatterValue(fm, 'Died'), fm['end-date'], calendar, fm['how-long']);
 		switch (result.bucket) {
 			case 'dated-event':
 				if (result.era) eras.push({ id: `era:${file.path}`, notePath: file.path, name: file.basename, date: result.date, end: result.end, ongoing: result.ongoing, kind: 'era', file });
@@ -156,12 +168,21 @@ export function collectTimelineData(app: App, projectRoot: string, calendar: Cal
 				undated.push({ notePath: file.path, name: file.basename, file });
 				break;
 			case 'character':
-				if (result.born) dated.push({ id: `${file.path}#born`, notePath: file.path, name: `${file.basename} — born`, date: result.born, kind: 'character-born', file });
-				if (result.died) dated.push({ id: `${file.path}#died`, notePath: file.path, name: `${file.basename} — died`, date: result.died, kind: 'character-died', file });
+				people.push({ name: file.basename, file, born: result.born, died: result.died, ...(own ? {} : { elsewhere: true as const }) });
 				break;
 			case 'skip':
 				break;
 		}
+	}
+	// Two sheets of one name in a series: say which is which, as the pickers do.
+	const datedPeople = people.filter((p) => p.born || p.died);
+	const places = sheetPlaceLabels(app, projectRoot, datedPeople);
+	for (const { name, file, born, died, elsewhere } of datedPeople) {
+		const place = places.get(file.path);
+		const label = place ? `${name} (${place})` : name;
+		const shared = { notePath: file.path, file, ...(elsewhere ? { elsewhere } : {}) };
+		if (born) dated.push({ id: `${file.path}#born`, name: `${label} — born`, date: born, kind: 'character-born', ...shared });
+		if (died) dated.push({ id: `${file.path}#died`, name: `${label} — died`, date: died, kind: 'character-died', ...shared });
 	}
 	return { dated, undated, eras };
 }
@@ -208,16 +229,17 @@ export function eventSummaryFromFrontmatter(fm: Record<string, unknown> | undefi
 
 /**
  * The story's present, as an absolute day: the latest chapter date the
- * timeline knows (`sceneDates`), else the latest date any event reaches.
+ * timeline knows (`sceneDates`), else the latest date any of its own events
+ * reaches (never a birth or death from outside its folder).
  * Ongoing events ("Lasts a while" with no End Date) run up to here, so their
  * bars stretch by themselves as chapters move on. Undefined with nothing dated.
  */
-export function storyPresentDay(calendar: CalendarDef, sceneDates: Record<string, StoryDate>, events: Array<{ date: StoryDate; end?: StoryDate }>): number | undefined {
+export function storyPresentDay(calendar: CalendarDef, sceneDates: Record<string, StoryDate>, events: Array<{ date: StoryDate; end?: StoryDate; elsewhere?: true }>): number | undefined {
 	return storyPresent(calendar, sceneDates, events)?.day;
 }
 
 /** storyPresentDay plus the date it came from, exactly as written (a year-only chapter date stays year-only on the card). */
-export function storyPresent(calendar: CalendarDef, sceneDates: Record<string, StoryDate>, events: Array<{ date: StoryDate; end?: StoryDate }>): { day: number; date: StoryDate } | undefined {
+export function storyPresent(calendar: CalendarDef, sceneDates: Record<string, StoryDate>, events: Array<{ date: StoryDate; end?: StoryDate; elsewhere?: true }>): { day: number; date: StoryDate } | undefined {
 	const latest = (dates: StoryDate[]): { day: number; date: StoryDate } | undefined => {
 		let best: { day: number; date: StoryDate } | undefined;
 		for (const date of dates) {
@@ -226,5 +248,5 @@ export function storyPresent(calendar: CalendarDef, sceneDates: Record<string, S
 		}
 		return best;
 	};
-	return latest(Object.values(sceneDates)) ?? latest(events.flatMap((e) => [e.date, ...(e.end ? [e.end] : [])]));
+	return latest(Object.values(sceneDates)) ?? latest(events.filter((e) => !e.elsewhere).flatMap((e) => [e.date, ...(e.end ? [e.end] : [])]));
 }

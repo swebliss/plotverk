@@ -17,7 +17,8 @@ import {
 } from '../entities/story-date-edit';
 import { ImagePickerModal } from '../modals/image-picker-modal';
 import { EntityPickerModal } from '../modals/entity-picker-modal';
-import { EntityKind } from '../entities/entity-kinds';
+import { EntityKind, pickableKinds } from '../entities/entity-kinds';
+import { warnSharedName } from '../entities/entity-manager';
 import { saveImageForSheet } from '../entities/sheet-images';
 
 /**
@@ -69,8 +70,6 @@ export interface FieldWidgetResult {
 	/** Exposed only for type 'textarea' so callers (EntityModal's relationship quick-add) can drive it directly. */
 	textareaEl?: HTMLTextAreaElement;
 }
-
-const RELATION_KINDS: EntityKind[] = ['character', 'location', 'faction', 'system', 'item', 'research'];
 
 function assertNever(x: never): never {
 	throw new Error(`Unhandled field type: ${String(x)}`);
@@ -234,8 +233,9 @@ function renderTagsWidget(container: HTMLElement, field: CharacterField, mode: '
 				e.preventDefault();
 				const kinds = config.linkKinds && config.linkKinds.length > 0
 					? (config.linkKinds as EntityKind[])
-					: RELATION_KINDS;
+					: pickableKinds();
 				new EntityPickerModal(callbacks.app, callbacks.projectRoot!, kinds, (file: TFile) => {
+					warnSharedName(callbacks.app, callbacks.projectRoot, file);
 					callbacks.onChange([...items(), file.basename].join(', '));
 					renderChips();
 					callbacks.onEntityLinked?.(file, field.label);

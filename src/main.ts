@@ -34,7 +34,7 @@ import { removeDeletedDocs } from './utils/scene-tree';
 import { renameGridCardPaths, renamedPath } from './utils/card-paths';
 import { ensureDailySnapshot, snapshotProjectNow } from './utils/scene-snapshots';
 import { countWords, dayKey, startOfWeek } from './utils/stats';
-import { findProjects, findCodexScopes, projectRootFromGridPath, entityFolderPath, entityFolderForGrid, StoryProject } from './entities/entity-manager';
+import { findProjects, projectRoots, findCodexScopes, projectRootFromGridPath, entityFolderPath, entityFolderForGrid, StoryProject } from './entities/entity-manager';
 import { StorygridRelGraphView, VIEW_TYPE_REL_GRAPH } from './rel-graph-view';
 import { StorygridStoryTreeView, VIEW_TYPE_STORY_TREE } from './story-tree-view';
 import { SocialMapsView, VIEW_TYPE_SOCIAL_MAPS, SocialMapsTab } from './social-maps-view';
@@ -43,9 +43,9 @@ import { TimelineView, VIEW_TYPE_TIMELINE } from './timeline/timeline-view';
 import { createEmptyTimeline, remapTimelinePath, type TimelineData } from './timeline/timeline-data';
 import { GREGORIAN_CALENDAR } from './timeline/calendar';
 import { EntityIndex } from './entities/entity-index-store';
-import { configureSheetImages, followSheetRename, shouldFollowRename } from './entities/sheet-images';
+import { configureSheetImages, followSheetRename, resolveCase, shouldFollowRename } from './entities/sheet-images';
 import { ReferenceIndex } from './refs/reference-index';
-import { scopeToBook } from './refs/project-scope';
+import { cleanFolderPath, configureSeriesScope, liveSeriesSettings, manuscriptRoots, tidySeriesFolders, withoutReplacedBooks } from './entities/series-scope';
 import { getCodexKindOrder, hasKind, registeredKinds, initKindRegistry } from './entities/entity-kinds';
 import { parseEntityDocument } from './entities/entity-parse';
 import { t, getLocale } from './i18n';
@@ -57,7 +57,7 @@ import { isModuleEnabled, migrateEnabledModules, LEGACY_INTENT_MAP, type ModuleI
 import { StorygridSettingsTab } from './settings/settings-tab';
 import { NewGridModal } from './modals/new-grid-modal';
 import { registerEntityModalPlugin } from './modals/entity-modal';
-import { SheetEditorView, VIEW_TYPE_SHEET_EDITOR, closeLeftoverSheetTabs, followMoveInUnopenedSheetTabs, setSheetEditorUnloading } from './sheet-editor-view';
+import { SheetEditorView, VIEW_TYPE_SHEET_EDITOR, closeLeftoverSheetTabs, followMoveInUnopenedSheetTabs, isSheetOpenInEditor, setSheetEditorUnloading } from './sheet-editor-view';
 import { GridScopeModal, wizardText } from './modals/grid-scope-modal';
 import { GridPickerModal } from './modals/grid-picker-modal';
 import { getTemplateById, guideColumnLabel } from './templates/story-templates';
@@ -79,12 +79,16 @@ import { PUBLIC_BUILD } from './build-flags';
 import { launchConfetti } from './ui/confetti';
 import { DEFAULT_SETTINGS } from './default-settings';
 import { mergeSettings } from './utils/settings-merge';
+import { applyLookClass } from './utils/look';
 import { RelationSync } from './relation-sync';
 import { resetFirstTimeTips } from './utils/first-time-tips';
 import { processKeepingText } from './utils/safe-process';
 import { isFromNewerPlotverk } from './utils/write-guard';
 import { SetupIndex } from './setups/setup-index';
 import { AliasFollow } from './refs/alias-follow-service';
+import { GridMoveService } from './grid-move-service';
+import { GatherService } from './gather-service';
+import { isSheetOpenInPopup } from './modals/entity-modal';
 import { hiddenSetupTags } from './setups/hide-tags';
 import { SetupActions } from './setups/setup-actions';
 import { SetupPlaces } from './setups/setup-places';
@@ -98,6 +102,9 @@ export default class StorygridPlugin extends Plugin {
 	setupIndex!: SetupIndex;
 	/** An alias renamed on a sheet → offer to change it in the linked text (with Undo / Redo in Activity). */
 	aliasFollow!: AliasFollow;
+	gridMoves!: GridMoveService;
+	/** "Gather sheets into the series Codex", with its Undo. */
+	gather!: GatherService;
 	/** Plant / Remind / Pay off — see setups/setup-actions.ts. */
 	setupActions!: SetupActions;
 	/** Chapters for setup marks — see setups/setup-places.ts. */
@@ -318,6 +325,10 @@ export default class StorygridPlugin extends Plugin {
 		registerEntityModalPlugin(this);
 		this.sprintLastMinutes = this.getDefaultSprintMinutes();
 		this.startStep(t('safety.part.sheetStyle'), () => this.applyCodexSheetClasses());
+		this.applyLook();
+		// Popout windows restored with the workspace, and any opened later.
+		this.app.workspace.onLayoutReady(() => this.applyLook());
+		this.registerEvent(this.app.workspace.on('window-open', (win) => applyLookClass([win.doc.body], this.settings.look)));
 		this.mainBody.addClass('sg-plugin-active');
 		// The language as a class, for the few places where longer Spanish/French words need more room.
 		this.mainBody.addClass(`sg-lang-${getLocale()}`);
@@ -331,14 +342,15 @@ export default class StorygridPlugin extends Plugin {
 			enabledFeatures: PUBLIC_BUILD ? new Set<FeatureId>() : new Set<FeatureId>(Object.keys(FEATURE_TIERS) as FeatureId[]),
 		});
 
+		// Which books share a series' Codex: read live by the index, the pickers and sheet creation.
+		configureSeriesScope(() => withoutReplacedBooks(
+			this.settings,
+			(path) => this.app.vault.getAbstractFileByPath(path) !== null,
+			() => this.app.vault.getFiles().filter((f) => f.extension === 'storygrid').map((f) => f.path),
+		));
 		// Shared entity index — built once the vault metadata is ready, then kept
 		// fresh incrementally so Codex/Dashboard reads never rescan the vault.
 		this.entityIndex = new EntityIndex(this.app);
-		// Supply series roots so entities stored at the series level (shared Codex)
-		// are indexed even when the series folder contains no .storygrid file itself.
-		this.entityIndex.setExtraRoots(() =>
-			Object.values(this.settings.seriesRegistry ?? {}).map((s) => s.rootPath)
-		);
 		// Every picture import and the sheet-follows-folder rule read these live.
 		configureSheetImages({
 			location: () => this.settings.codexImageLocation ?? 'per-sheet',
@@ -346,9 +358,31 @@ export default class StorygridPlugin extends Plugin {
 			rootFor: (path) => this.entityIndex.rootFor(path),
 		});
 		this.referenceIndex = new ReferenceIndex(this.app, this.entityIndex);
+		this.entityIndex.onRebuilt = () => {
+			this.referenceIndex.rebuild();
+			this._coachNames = null;
+		};
 		this.setupIndex = new SetupIndex(this.app, isSafetyNetPath);
 		this.aliasFollow = new AliasFollow(this);
 		this.register(() => this.aliasFollow.dispose());
+		// Plot Grid group moves: Undo / Redo from the notice and the Activity history.
+		this.gridMoves = new GridMoveService(this, (gridPath) =>
+			liveViews(this.app.workspace, VIEW_TYPE_STORYGRID, StorygridView).find((v) => v.getFilePath() === gridPath) ?? null);
+		this.gridMoves.seed();
+		// (Settings are read live: loading or merging them can replace the whole object.)
+		const settings = () => this.settings;
+		this.gather = new GatherService({
+			app: this.app,
+			get settings() { return settings(); },
+			saveSettingsQuiet: () => this.saveSettingsQuiet(),
+			renamesSettled: () => this.renamesSettled(),
+			isSheetOpen: (path) => isSheetOpenInEditor(this.app, path) || isSheetOpenInPopup(path),
+		});
+		const recount = () => this.gather.forgetOffers();
+		this.registerEvent(this.app.metadataCache.on('changed', recount));
+		this.registerEvent(this.app.vault.on('create', recount));
+		this.registerEvent(this.app.vault.on('delete', recount));
+		this.registerEvent(this.app.vault.on('rename', recount));
 		// Setup tags are invisible while writing and cannot be cut up by typing.
 		this.registerEditorExtension(hiddenSetupTags());
 		this.setupPlaces = new SetupPlaces(this.app, () => this.settings, this.setupIndex, this.referenceIndex);
@@ -356,6 +390,8 @@ export default class StorygridPlugin extends Plugin {
 		this.setupActions.register();
 		this.relationSync = new RelationSync(this);
 		this.app.workspace.onLayoutReady(() => {
+			// A series folder typed with other capitals than the folder has: known now that the vault is.
+			this.tidySeriesFolders((path) => resolveCase(this.app, path));
 			// Data copies first: a series moved while Obsidian was closed gets its
 			// registry pointed at the new folder before dead series are pruned.
 			runSafely((async () => {
@@ -381,7 +417,7 @@ export default class StorygridPlugin extends Plugin {
 		// Waiting word counts are written before Obsidian quits or the phone app goes to the background.
 		// Obsidian waits for the quit save only when it is handed over as a task.
 		this.registerEvent(this.app.workspace.on('quit', (tasks) => {
-			tasks.addPromise(this.flushTypedWordsSave().catch(reportError));
+			tasks.addPromise(this.flushTypedWordsSave().then(() => flushProjectMirrors()).catch(reportError));
 		}));
 		const mainDoc = this.app.workspace.containerEl.doc;
 		this.registerDomEvent(mainDoc, 'visibilitychange', () => {
@@ -392,6 +428,11 @@ export default class StorygridPlugin extends Plugin {
 		this.registerEvent(this.app.vault.on('create', (f) => {
 			if (isSafetyNetPath(f.path)) return;
 			this.entityIndex.handleCreate(f);
+			// A new grid makes the notes around it a project's: everything is read again.
+			if (f instanceof TFile) {
+				if (f.extension === 'storygrid') this.referenceIndex.rebuild();
+				else this.referenceIndex.handleChange(f);
+			}
 			this._coachIgnore = null;
 			this._coachNames = null;
 		}));
@@ -736,7 +777,7 @@ export default class StorygridPlugin extends Plugin {
 		this.addCommand({
 			id: 'snapshot-project-now',
 			name: t('command.snapshotNow'),
-			callback: () => void this.snapshotProjectNowCommand(),
+			callback: () => runSafely(this.snapshotProjectNowCommand()),
 		});
 
 		this.addCommand({
@@ -923,6 +964,21 @@ export default class StorygridPlugin extends Plugin {
 		return this.app.workspace.containerEl.doc.body;
 	}
 
+	/** The body of every open window: the main one and each popout. */
+	private windowBodies(): Set<HTMLElement> {
+		const bodies = new Set([this.mainBody]);
+		// Before the layout is ready there are no tabs (and no popouts) to walk yet.
+		if (this.app.workspace.layoutReady) {
+			this.app.workspace.iterateAllLeaves((leaf) => { bodies.add(leaf.view.containerEl.doc.body); });
+		}
+		return bodies;
+	}
+
+	/** Settings → "Look": Plotverk's own look, or the writer's Obsidian theme. */
+	private applyLook(): void {
+		applyLookClass(this.windowBodies(), this.settings.look);
+	}
+
 	/** Rebuild the editor-extension set from settings and apply it live. */
 	refreshTypewriterMode(): void {
 		const modeOn = this.settings.typewriterMode;
@@ -1064,8 +1120,7 @@ export default class StorygridPlugin extends Plugin {
 	/**
 	 * The Codex names and aliases of the scene's own book, as written, for the
 	 * name-spelling check — another book's names are not this book's slips.
-	 * The book = the deepest folder above the scene that holds Codex entries
-	 * (a series Codex further up counts when the book has none of its own).
+	 * For a book in a series: the names of the whole series, which share one Codex.
 	 * Not scenes, events, research notes or setups: their titles are sentences, not names.
 	 */
 	coachCodexNames(scenePath: string): string[] {
@@ -1075,8 +1130,8 @@ export default class StorygridPlugin extends Plugin {
 				.filter((e) => !skip.has(e.kind))
 				.map((e) => ({ path: e.file.path, kind: e.kind, names: this.codexNamesOf(e) }));
 		}
-		// The same book rule the @ picker and the mention scan use (refs/project-scope.ts).
-		return scopeToBook(this._coachNames, scenePath, (e) => e).flatMap((e) => e.names);
+		// The same book-or-series rule the @ picker and the mention scan use.
+		return this.entityIndex.narrowTo(this._coachNames, scenePath, (e) => e).flatMap((e) => e.names);
 	}
 
 	/** The multi-word entries of the "never" list — phrases the Pro checks skip. */
@@ -1524,6 +1579,7 @@ export default class StorygridPlugin extends Plugin {
 		this._coachRefreshTimer = null;
 		registerEntityModalPlugin(null);
 		this.mainBody.classList.remove('sg-typewriter-on', 'sg-sheets-styled', 'sg-infobox-left', 'sg-infobox-top', 'sg-mode-write', 'sg-plugin-active', 'sg-lang-en', 'sg-lang-es', 'sg-lang-fr');
+		applyLookClass(this.windowBodies(), 'plotverk');
 		this.mainBody.style.removeProperty('--sg-tw-dim-opacity');
 		this.mainBody.style.removeProperty('--sg-tw-line-pos');
 		this._leafHeaderBtn?.remove();
@@ -1531,7 +1587,7 @@ export default class StorygridPlugin extends Plugin {
 		runSafely(this.flushTypedWordsSave());
 		if (this.wordCountTimer !== null) window.clearTimeout(this.wordCountTimer);
 		if (this.sprintInterval !== null) window.clearInterval(this.sprintInterval);
-		flushProjectMirrors();
+		void flushProjectMirrors();
 	}
 
 	/** Whether a writing sprint is currently running (used by the Dashboard). */
@@ -2067,9 +2123,14 @@ export default class StorygridPlugin extends Plugin {
 			'Upgrade sheets',
 			() => { runSafely((async () => {
 				let count = 0;
-				for (const project of findProjects(this.app)) {
+				const done = new Set<string>();
+				// The series folders too: a shared Codex may have no grid of its own.
+				for (const root of projectRoots(this.app)) {
 					for (const kind of getCodexKindOrder()) {
-						for (const info of this.entityIndex.list(project.rootPath, kind)) {
+						for (const info of this.entityIndex.list(root, kind)) {
+							// A series folder also lists the sheets of the books inside it.
+							if (done.has(info.file.path)) continue;
+							done.add(info.file.path);
 							try {
 								const content = await this.app.vault.read(info.file);
 								const parsed = parseEntityDocument(content, info.file.basename);
@@ -2388,18 +2449,25 @@ export default class StorygridPlugin extends Plugin {
 			new Notice('No story projects found — create a plot grid first.');
 			return;
 		}
-		const run = async (rootPath: string) => {
-			const count = await snapshotProjectNow(this.app, rootPath);
-			new Notice(count > 0 ? `Snapshotted ${count} scene${count === 1 ? '' : 's'}.` : 'All scenes already match their latest snapshot.');
+		const run = async (project: StoryProject) => {
+			// A series: the scenes of every one of its books.
+			const { written, same, failed } = await snapshotProjectNow(this.app, manuscriptRoots(project.rootPath, liveSeriesSettings(), true));
+			if (written + same + failed === 0) {
+				new Notice(t('snapshot.notice.noScenes', { name: project.name }), 10000);
+				return;
+			}
+			if (written > 0) new Notice(`Snapshotted ${written} scene${written === 1 ? '' : 's'}.`);
+			else if (failed === 0) new Notice('All scenes already match their latest snapshot.');
+			if (failed > 0) new Notice(t('snapshot.notice.failed', { failed, total: written + same + failed }), 10000);
 		};
 		if (scopes.length === 1) {
-			await run(scopes[0].rootPath);
+			await run(scopes[0]);
 			return;
 		}
 		new (class extends FuzzySuggestModal<StoryProject> {
 			getItems(): StoryProject[] { return scopes; }
 			getItemText(p: StoryProject): string { return p.name; }
-			onChooseItem(p: StoryProject): void { void run(p.rootPath); }
+			onChooseItem(p: StoryProject): void { runSafely(run(p)); }
 		})(this.app).open();
 	}
 
@@ -2546,6 +2614,8 @@ export default class StorygridPlugin extends Plugin {
 		const allEntities = this.entityIndex.getAllEntities();
 		for (const entity of allEntities) {
 			if (entity.entityId !== null) continue;
+			// A plain note in a folder of the writer's own shows in the Codex as it is; nothing is written into it.
+			if (!this.app.metadataCache.getFileCache(entity.file)?.frontmatter?.['storygrid-type'] && entity.file.parent?.path !== entityFolderPath(this.entityIndex.rootFor(entity.file.path) ?? '', entity.kind)) continue;
 			try {
 				await this.app.fileManager.processFrontMatter(entity.file, (fm: Record<string, unknown>) => {
 					if (!fm['storygrid-id']) fm['storygrid-id'] = generateEntityId();
@@ -2588,6 +2658,16 @@ export default class StorygridPlugin extends Plugin {
 				});
 			}
 		}, 500);
+	}
+	/** Resolves once pictures, grids and timelines have followed every rename so far. */
+	async renamesSettled(): Promise<void> {
+		do {
+			// The picture moves wait for half a second without renames, then line up.
+			while (this.imageFollowTimer !== null) await new Promise((resolve) => window.setTimeout(resolve, 100));
+			await this.imageFollowQueue;
+			await this.gridRenameQueue;
+			await this.timelineRenameQueue;
+		} while (this.imageFollowTimer !== null);
 	}
 	private pendingImageFollows: Array<{ file: TFile; oldPath: string }> = [];
 	private imageFollowTimer: number | null = null;
@@ -2891,8 +2971,17 @@ export default class StorygridPlugin extends Plugin {
 
 	// ─── Settings ─────────────────────────────────────────────────────────────
 
+	/** Series folders spelled as they are on disk, with everything kept under the old spelling (to-dos, goals, streaks) brought along. */
+	private tidySeriesFolders(realCase?: (path: string) => string): void {
+		tidySeriesFolders(this.settings, realCase, (oldPath, newPath) => {
+			applyPathMove(this.settings, { oldPath, newPath, isFolder: true });
+		});
+	}
+
 	async loadSettings(): Promise<void> {
 		this.settings = mergeSettings(DEFAULT_SETTINGS, await this.loadData());
+		// Series folders typed with extra slashes: every comparison is letter by letter.
+		this.tidySeriesFolders();
 		// New shipped status palette: swap only colours still on the old default.
 		if (upgradeStatusColors(this.settings.statusColors, DEFAULT_SETTINGS.statusColors)) await this.saveSettingsQuiet();
 		// Migrate pre-profession intent ids (plotWrite/buildWorld/…) silently.
@@ -2960,7 +3049,8 @@ export default class StorygridPlugin extends Plugin {
 	 *  a project (e.g. after reinstall or a data.json sync conflict). */
 	private async syncProjectDataMirrors(): Promise<void> {
 		const dash = ensureDashboard(this.settings);
-		const roots = findProjects(this.app).map((p) => p.rootPath);
+		// The series folders too: a whole series keeps to-dos and goals of its own, with or without a grid there.
+		const roots = projectRoots(this.app);
 		// Before anything writes pvbackup/: fold in the safety folder's first name (Plotverk/).
 		await migrateSafetyFolders(this.app);
 		const folderExists = (p: string): boolean => p === '' || this.app.vault.getAbstractFileByPath(p) instanceof TFolder;
@@ -2995,7 +3085,10 @@ export default class StorygridPlugin extends Plugin {
 
 	async saveSettings(): Promise<void> {
 		await this.saveData(this.settings);
+		// A series added or removed in Settings: its shared Codex counts right away.
+		this.entityIndex?.keepCurrent();
 		this.applyCodexSheetClasses();
+		this.applyLook();
 		// Notify all open grid views to re-render with updated settings
 		triggerSettingsChanged(this.app.workspace);
 		this._injectSidebarTabButtons();
@@ -3061,7 +3154,7 @@ export default class StorygridPlugin extends Plugin {
 	private async setupSeries(seriesName: string, bookNames: string[]): Promise<void> {
 		const sid = 'series_' + generateId().slice(0, 8);
 		const safeSeries = seriesName.replace(/[\\/:*?"<>|]/g, '-');
-		const seriesRoot = this.settings.gridFolder ? `${this.settings.gridFolder}/${safeSeries}` : safeSeries;
+		const seriesRoot = resolveCase(this.app, cleanFolderPath(`${this.settings.gridFolder ?? ''}/${safeSeries}`));
 
 		if (!this.settings.seriesRegistry) this.settings.seriesRegistry = {};
 		if (!this.settings.bookRegistry) this.settings.bookRegistry = {};
@@ -3083,7 +3176,7 @@ export default class StorygridPlugin extends Plugin {
 		this.pickTemplate(bookNames[0], async (templateId) => {
 			let firstFile: TFile | null = null;
 			for (let i = 0; i < bookIds.length; i++) {
-				const file = await this.createGridFile(bookNames[i], seriesRoot, templateId);
+				const file = await this.createGridFile(bookNames[i], seriesRoot, templateId, seriesRoot);
 				if (file) {
 					this.settings.bookRegistry![bookIds[i]].gridPath = file.path;
 					if (i === 0) firstFile = file;
@@ -3109,8 +3202,11 @@ export default class StorygridPlugin extends Plugin {
 		).open();
 	}
 
-	/** Create one .storygrid file + its project folders under `parentFolder`. Returns the file or null on error. */
-	private async createGridFile(name: string, parentFolder: string, templateId: string): Promise<TFile | null> {
+	/**
+	 * Create one .storygrid file + its project folders under `parentFolder`. Returns the file or null on error.
+	 * `codexHome`: the series folder, for a book in a series (its Codex is the series' shared one).
+	 */
+	private async createGridFile(name: string, parentFolder: string, templateId: string, codexHome?: string): Promise<TFile | null> {
 		const { safeName, gridFilePath } = newProjectGridLocation(name, parentFolder);
 
 		let gridData = createEmptyGrid(name.trim(), templateId);
@@ -3123,7 +3219,8 @@ export default class StorygridPlugin extends Plugin {
 			const { charactersPath, scenesPath, locationsPath } = await buildProjectStructure(
 				this.app,
 				parentFolder,
-				safeName
+				safeName,
+				codexHome
 			);
 			const file = await this.app.vault.create(gridFilePath, JSON.stringify(gridData, null, 2));
 			this.lastProjectPaths = { charactersPath, scenesPath, locationsPath };

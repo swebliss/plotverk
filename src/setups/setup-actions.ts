@@ -3,7 +3,7 @@ import type StorygridPlugin from '../main';
 import { createEntityFile, EntityInfo } from '../entities/entity-manager';
 import { getKindSpec, instantiateFields } from '../entities/entity-kinds';
 import { findMentions } from '../refs/matcher';
-import { scopeToBook } from '../refs/project-scope';
+import { refIdOf } from '../refs/reference-index';
 import { t } from '../i18n';
 import { editorView } from '../utils/obsidian-internals';
 import { reportError, runSafely } from '../utils/report-error';
@@ -261,8 +261,8 @@ export class SetupActions {
 	}): void {
 		this.current?.close(true);
 		this.openings++;
-		const entities = this.bookEntities(o.notePath).filter((e) => e.kind !== SETUP_KIND && e.entityId);
-		const choice = (e: EntityInfo): LinkChoice => ({ id: e.entityId as string, name: e.name, kindWord: getKindSpec(e.kind).singular });
+		const entities = this.bookEntities(o.notePath).filter((e) => e.kind !== SETUP_KIND);
+		const choice = (e: EntityInfo): LinkChoice => ({ id: refIdOf(e), name: e.name, kindWord: getKindSpec(e.kind).singular });
 		const draft: PlantDraft = this.plantDrafts.get(o.key) ?? {
 			name: o.startName, description: '', descriptionOpen: false, linkOpen: false, linked: [], later: false, touched: false,
 		};
@@ -337,7 +337,7 @@ export class SetupActions {
 		try {
 			await initSetup(this.app, sheet, {
 				mark: { stage: 'planted', target, quote: quoteOf(source) },
-				linkedIds: draft.linked.map((l) => l.id),
+				linkedIds: await this.realIds(draft.linked.map((l) => l.id)),
 				later: draft.later,
 			});
 		} catch (err) {
@@ -485,9 +485,21 @@ export class SetupActions {
 		return root;
 	}
 
+	/** The permanent ids to write down: a note made by hand gets one now, the first time something links to it by id. */
+	private async realIds(ids: readonly string[]): Promise<string[]> {
+		const out: string[] = [];
+		for (const id of ids) {
+			const byHand = this.app.vault.getAbstractFileByPath(id);
+			if (byHand instanceof TFile) out.push(await ensureEntityId(this.app, byHand));
+			// A path that leads nowhere any more is no id: that note is gone or renamed.
+			else if (!id.endsWith('.md')) out.push(id);
+		}
+		return out;
+	}
+
 	/** Codex entries of the note's own book or series (the same rule the @ picker uses). */
 	private bookEntities(notePath: string): EntityInfo[] {
-		return scopeToBook(this.plugin.entityIndex.getAllEntities(), notePath, (e) => ({ path: e.file.path, kind: e.kind }));
+		return this.plugin.entityIndex.entriesFor(notePath);
 	}
 
 	/** Entries the marked words link to or name — offered, never added by themselves. */
@@ -503,7 +515,7 @@ export class SetupActions {
 		try {
 			const matchable = this.plugin.referenceIndex.buildMatchableEntitiesFor(notePath);
 			for (const hit of findMentions(nameFromSelection(words, 2000), matchable)) {
-				if (!hit.isCommonWord) add(entities.find((e) => e.entityId === hit.entityId));
+				if (!hit.isCommonWord) add(entities.find((e) => refIdOf(e) === hit.entityId));
 			}
 		} catch (err) {
 			// A suggestion is a nicety: never let it stop the window from opening.

@@ -25,7 +25,7 @@ describe('ReferenceIndex — setups are not names', () => {
 	const app = {
 		metadataCache: { resolvedLinks: {}, getFileCache: (f: TFile) => ({ frontmatter: fm[f.path] }) },
 	} as unknown as App;
-	const entityIndex = { getAllEntities: () => entities } as unknown as EntityIndex;
+	const entityIndex = { getAllEntities: () => entities, entriesFor: () => entities } as unknown as EntityIndex;
 
 	it('never offers a setup sheet for mention matching (scan, @ picker suggestions)', () => {
 		const index = new ReferenceIndex(app, entityIndex);

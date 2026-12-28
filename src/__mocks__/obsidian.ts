@@ -44,4 +44,5 @@ export class Notice {
 	constructor(message: string) {
 		shownNotices.push(message);
 	}
+	hide(): void {}
 }

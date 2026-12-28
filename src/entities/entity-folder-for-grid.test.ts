@@ -38,7 +38,7 @@ describe('entityFolderForGrid', () => {
 		const built: { gridPath: string; scenesPath: string }[] = [];
 		for (const book of [' Book One ', 'Book: Two?', 'Book Three']) {
 			const { safeName, gridFilePath } = newProjectGridLocation(book, seriesRoot);
-			const { scenesPath } = await buildProjectStructure(app, seriesRoot, safeName);
+			const { scenesPath } = await buildProjectStructure(app, seriesRoot, safeName, seriesRoot);
 			built.push({ gridPath: gridFilePath, scenesPath });
 		}
 		expect(built[0].gridPath).toBe('Stories/The Saga/Book One/Book One.storygrid');

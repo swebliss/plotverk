@@ -13,6 +13,13 @@ export type { EntityModalVariant, SheetFormOptions, SheetSaveHandler } from './e
  * pop-up can close (Cancel, ×, Escape, a click on the dimmed background)
  * goes through the form's close guard first.
  */
+/** Every sheet pop-up on screen, maybe with unsaved words. */
+const openPopups = new Set<SheetFormModal>();
+
+export function isSheetOpenInPopup(sheetPath: string): boolean {
+	return [...openPopups].some((m) => m.sheetPath() === sheetPath);
+}
+
 export class SheetFormModal extends Modal {
 	protected readonly form: EntitySheetForm;
 
@@ -36,12 +43,18 @@ export class SheetFormModal extends Modal {
 		super.close();
 	}
 
+	sheetPath(): string | null {
+		return this.form.openSheetPath();
+	}
+
 	onOpen(): void {
+		openPopups.add(this);
 		this.form.render();
 		if (this.askOnOpen) this.form.askBeforeLeaving();
 	}
 
 	onClose(): void {
+		openPopups.delete(this);
 		this.form.dispose();
 	}
 }

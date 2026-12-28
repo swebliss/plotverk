@@ -9,9 +9,9 @@ import {
 	renderMatches,
 } from 'obsidian';
 import type { SearchMatches } from 'obsidian';
+import { sheetPlaceLabels, warnSharedName } from '../entities/entity-manager';
 import type { EntityInfo } from '../entities/entity-manager';
-import { buildEntityWikilink } from '../refs/references';
-import { scopeToBook } from '../refs/project-scope';
+import { linkToEntry, linksByNameOnly } from '../refs/entity-link';
 import { getKindSpec } from '../entities/entity-kinds';
 import { SETUP_KIND } from '../setups/setup-store';
 import { t } from '../i18n';
@@ -58,6 +58,8 @@ const WORD_START = /[\s([{"'“‘«—–-]/;
 export class CodexSuggest extends EditorSuggest<SuggestRow> {
 	/** What the search line at the top of the list should say for the rows being drawn. */
 	private shownQuery = '';
+	/** Where each entry lives, for entries that share a name within a series. */
+	private places = new Map<string, string>();
 
 	constructor(private readonly plugin: StorygridPlugin) {
 		super(plugin.app);
@@ -108,9 +110,10 @@ export class CodexSuggest extends EditorSuggest<SuggestRow> {
 	getSuggestions(context: EditorSuggestContext): SuggestRow[] {
 		// Only this note's own book or series — another project's characters are not suggestions.
 		// A note outside every project still sees the whole vault.
-		// Scope first, drop unstamped sheets after: a new sheet without an id yet must still find its own book.
 		// Setups are not names to mention: their names are sentences.
 		const all = this.candidates(context.file?.path ?? '');
+		const root = context.file ? this.plugin.entityIndex.rootFor(context.file.path) : null;
+		this.places = root === null ? new Map<string, string>() : sheetPlaceLabels(this.app, root, all);
 
 		const query = context.query.trim();
 		this.shownQuery = query;
@@ -184,13 +187,9 @@ export class CodexSuggest extends EditorSuggest<SuggestRow> {
 		});
 	}
 
-	/** The entries @ can offer for a note: its own book or series, stamped sheets, no setups. */
+	/** The entries @ can offer for a note: its own book or series, notes made by hand too, no setups. */
 	private candidates(notePath: string): EntityInfo[] {
-		return scopeToBook(
-			this.plugin.entityIndex.getAllEntities(),
-			notePath,
-			(e) => ({ path: e.file.path, kind: e.kind }),
-		).filter((e) => e.entityId !== null && e.kind !== SETUP_KIND);
+		return this.plugin.entityIndex.entriesFor(notePath).filter((e) => e.kind !== SETUP_KIND);
 	}
 
 	private aliasesOf(entity: EntityInfo): string[] {
@@ -246,7 +245,8 @@ export class CodexSuggest extends EditorSuggest<SuggestRow> {
 			renderMatches(name.createSpan({ cls: 'sg-codex-suggest-alias' }), row.alias.text, row.alias.matches);
 		}
 
-		if (row.showKind) el.createDiv({ cls: 'sg-codex-suggest-kind', text: spec.singular });
+		const about = [row.showKind ? spec.singular : '', this.places.get(entity.file.path) ?? ''].filter(Boolean).join(' · ');
+		if (about) el.createDiv({ cls: 'sg-codex-suggest-kind', text: about });
 	}
 
 	/**
@@ -285,10 +285,11 @@ export class CodexSuggest extends EditorSuggest<SuggestRow> {
 			return;
 		}
 		if (!this.context) return;
-		const { editor, start, end } = this.context;
+		const { editor, start, end, file } = this.context;
 		// What the writer wrote after the "@" (typed, or already in the sentence).
 		const written = editor.getRange(start, end).slice(1);
 		const shown = linkWords(written, row.entity.name, this.aliasesOf(row.entity), row.alias?.text ?? null);
-		editor.replaceRange(buildEntityWikilink(row.entity.file.path, shown), start, end);
+		editor.replaceRange(linkToEntry(this.app, row.entity.file.path, shown, file?.path ?? ''), start, end);
+		if (file && linksByNameOnly(this.app, file.path)) warnSharedName(this.app, this.plugin.entityIndex.rootFor(file.path), row.entity.file);
 	}
 }

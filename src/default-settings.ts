@@ -124,6 +124,7 @@ export const DEFAULT_SETTINGS: StorygridSettings = {
 	systemFieldTemplates: [],
 	itemFieldTemplates: [],
 	researchFieldTemplates: [],
+	look: 'plotverk',
 	cardBorderRadius: 'rounded',
 	manuscriptHeadingSource: 'columns',
 	statusFrameEnabled: false,

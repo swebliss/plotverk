@@ -7,8 +7,8 @@ import { TextPromptModal } from '../modals/prompt-modal';
 import { setPhosphorIcon } from '../utils/icons';
 import { runSafely } from '../utils/report-error';
 import { PlaceLookups } from './book-order';
-import { STAGE_ICON, stageWord } from './stage';
-import { SETUP_KIND, initSetup, listSetups } from './setup-store';
+import { STAGE_ICON, chapterWord, stageWord } from './stage';
+import { SETUP_KIND, ensureEntityId, initSetup, listSetups } from './setup-store';
 
 export interface SheetLinesHost {
 	app: App;
@@ -61,7 +61,7 @@ export function renderSheetLines(parent: HTMLElement, host: SheetLinesHost): voi
 			runSafely((async () => {
 				const fields = instantiateFields(getKindSpec(SETUP_KIND).defaultFields, name);
 				const sheet = await createEntityFile(host.app, host.root, SETUP_KIND, name, fields);
-				await initSetup(host.app, sheet, { mark: null, linkedIds: [host.entityId], later: false });
+				await initSetup(host.app, sheet, { mark: null, linkedIds: [await ensureEntityId(host.app, host.file)], later: false });
 			})());
 		}).open();
 	});
@@ -88,7 +88,9 @@ export function renderSheetLines(parent: HTMLElement, host: SheetLinesHost): voi
 		foldedList(scenePart, scenes, (row, sc) => {
 			row.createSpan({
 				cls: 'sg-sheet-line-name',
-				text: sc.chapter !== null ? t('setups.place.chapterScene', { n: sc.chapter, name: sc.file.basename }) : sc.file.basename,
+				text: sc.chapter === null ? sc.file.basename
+					: host.lookups.books ? `${chapterWord(sc.chapter, false, host.lookups.books)}, ${sc.file.basename}`
+						: t('setups.place.chapterScene', { n: sc.chapter, name: sc.file.basename }),
 			});
 			row.createSpan({ cls: 'sg-sheet-line-meta', text: sc.count === 1 ? t('setups.scenes.mentionsOne') : t('setups.scenes.mentionsOther', { n: sc.count }) });
 			return () => host.openNote(sc.file.path);

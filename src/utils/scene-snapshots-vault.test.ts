@@ -142,9 +142,29 @@ describe('scene snapshots in the visible safety folder', () => {
 		const v = vault();
 		v.seed('Saltmarch/Scenes/Act 1/Storm.md', 'storm');
 		const app = fakeApp(v);
-		expect(await snapshotProjectNow(app, 'Saltmarch')).toBe(2);
+		expect(await snapshotProjectNow(app, ['Saltmarch'])).toEqual({ written: 2, same: 0, failed: 0 });
 		nextSecond();
-		expect(await snapshotProjectNow(app, 'Saltmarch')).toBe(0);
+		expect(await snapshotProjectNow(app, ['Saltmarch'])).toEqual({ written: 0, same: 2, failed: 0 });
+	});
+
+	it('takes the scenes of every book of a series, each into its own book, and never says all is well when nothing was looked at', async () => {
+		const v = new FakeVault();
+		v.seed('Saga/One/Scenes/A.md', 'a');
+		v.seed('Elsewhere/Two/Scenes/B.md', 'b');
+		v.seed('Solo/Scenes/C.md', 'c');
+		const app = fakeApp(v);
+		expect(await snapshotProjectNow(app, ['Saga'])).toEqual({ written: 0, same: 0, failed: 0 });
+		expect(await snapshotProjectNow(app, ['Saga/One', 'Elsewhere/Two', 'Saga'])).toEqual({ written: 2, same: 0, failed: 0 });
+		expect(await listSceneSnapshots(app, 'Saga/One/Scenes/A.md')).toHaveLength(1);
+		expect(await listSceneSnapshots(app, 'Elsewhere/Two/Scenes/B.md')).toHaveLength(1);
+		expect(await listSceneSnapshots(app, 'Solo/Scenes/C.md')).toHaveLength(0);
+	});
+
+	it('counts a scene it could not save as failed, not as already saved', async () => {
+		const v = vault();
+		const app = fakeApp(v);
+		jest.spyOn(app.vault, 'create').mockRejectedValue(new Error('disk full'));
+		expect(await snapshotProjectNow(app, ['Saltmarch'])).toEqual({ written: 0, same: 0, failed: 1 });
 	});
 });
 

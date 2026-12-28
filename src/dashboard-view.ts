@@ -20,7 +20,9 @@ import {
 	DashboardWidgetConfig,
 	DashboardWidgetSlot,
 } from './grid-data';
-import { findFocusScopes, StoryProject, type EntityInfo } from './entities/entity-manager';
+import { findFocusScopes, projectRoots, StoryProject, type EntityInfo } from './entities/entity-manager';
+import { assignRoot } from './entities/entity-index';
+import { liveSeriesSettings, manuscriptRoots } from './entities/series-scope';
 import { parseRelationLines } from './utils/relations';
 import { scheduleProjectMirror } from './utils/project-data-store';
 import { isSafetyNetPath } from './utils/safety-paths';
@@ -37,6 +39,8 @@ import { buildNamePatterns, countNameMentions } from './prose/name-presence';
 import { crutchHabits, paceCurve } from './prose/pro/book';
 import { percent } from './prose/pro/pace';
 import { dismissedFor } from './prose/coach-settings';
+import { PlaceLookups, aboutBook } from './setups/book-order';
+import type { SetupMark } from './setups/setup-marks';
 import { renderDashboardSetups } from './setups/dashboard-setups';
 import { SETUP_KIND } from './setups/setup-store';
 import {
@@ -44,6 +48,7 @@ import {
 	startOfWeek,
 	startOfMonth,
 	startOfYear,
+	joinHistories,
 	sumSince,
 	summarizeStatuses,
 	CharacterBalance,
@@ -208,12 +213,18 @@ export class StorygridDashboardView extends ItemView {
 		return grids;
 	}
 
+	/** Is this note one of the project's scenes? For a whole series: a scene of any of its books. */
+	private sceneTest(project: StoryProject): (path: string) => boolean {
+		const prefixes = manuscriptRoots(project.rootPath, liveSeriesSettings()).map((r) => (r ? `${r}/Scenes/` : 'Scenes/'));
+		return (path) => prefixes.some((p) => path.startsWith(p));
+	}
+
 	private countManuscriptWords(project: StoryProject): { words: number; docs: number } {
-		const prefix = project.rootPath ? `${project.rootPath}/Scenes/` : 'Scenes/';
+		const isScene = this.sceneTest(project);
 		let words = 0;
 		let docs = 0;
 		for (const [path, count] of this.plugin.manuscriptWordCache) {
-			if (path.startsWith(prefix)) { words += count; docs++; }
+			if (isScene(path)) { words += count; docs++; }
 		}
 		return { words, docs };
 	}
@@ -251,8 +262,8 @@ export class StorygridDashboardView extends ItemView {
 	/** Count wikilink mentions of each character across all scene documents.
 	 *  Uses metadataCache.resolvedLinks — no file reads. */
 	private buildCharacterBalance(project: StoryProject): CharacterBalance[] {
-		const scenesPrefix = project.rootPath ? `${project.rootPath}/Scenes/` : 'Scenes/';
-		const charEntities = this.plugin.entityIndex.list(project.rootPath, 'character');
+		const isScene = this.sceneTest(project);
+		const charEntities = this.plugin.entityIndex.listShared(project.rootPath, 'character');
 		if (charEntities.length === 0) return [];
 
 		const charPathSet = new Set(charEntities.map((e) => e.file.path));
@@ -260,7 +271,7 @@ export class StorygridDashboardView extends ItemView {
 
 		const resolvedLinks = this.app.metadataCache.resolvedLinks;
 		for (const [sourcePath, links] of Object.entries(resolvedLinks)) {
-			if (!sourcePath.startsWith(scenesPrefix)) continue;
+			if (!isScene(sourcePath)) continue;
 			for (const [targetPath, count] of Object.entries(links)) {
 				if (charPathSet.has(targetPath)) {
 					counts.set(targetPath, (counts.get(targetPath) ?? 0) + count);
@@ -318,7 +329,9 @@ export class StorygridDashboardView extends ItemView {
 		const cards: SceneCard[] = grids.flatMap((g) => g.cards).filter((c) => !c.guide);
 		if (gen !== this._renderGen) return;
 		const dash = ensureDashboard(this.plugin.settings);
-		const history = dash.typedWords[project.rootPath] ?? {};
+		// Typed words are kept per book: a whole series counts all its books together.
+		const books = manuscriptRoots(project.rootPath, liveSeriesSettings());
+		const history = books.length > 1 ? joinHistories(books.map((r) => dash.typedWords[r])) : dash.typedWords[project.rootPath] ?? {};
 		const now = new Date();
 
 		// ── Header ───────────────────────────────────────────────────────────────
@@ -794,7 +807,7 @@ if (projects.length > 1) {
 			const nonSceneKinds = getCodexKindOrder().filter((k) => k !== 'scene');
 			const allRecent: EntityInfo[] = [];
 			for (const kind of nonSceneKinds) {
-				allRecent.push(...this.plugin.entityIndex.list(project.rootPath, kind));
+				allRecent.push(...this.plugin.entityIndex.listShared(project.rootPath, kind));
 			}
 			allRecent.sort((a, b) => (b.file.stat.mtime ?? 0) - (a.file.stat.mtime ?? 0));
 			const latest = allRecent[0];
@@ -809,9 +822,9 @@ if (projects.length > 1) {
 			return;
 		}
 
-		const scenesFolder = project.rootPath ? `${project.rootPath}/Scenes` : 'Scenes';
+		const isScene = this.sceneTest(project);
 		const recentScene = this.app.vault.getMarkdownFiles()
-			.filter((f) => f.parent?.path === scenesFolder || f.path.startsWith(scenesFolder + '/'))
+			.filter((f) => isScene(f.path))
 			.sort((a, b) => b.stat.mtime - a.stat.mtime)[0];
 
 		if (recentScene) {
@@ -1140,7 +1153,7 @@ if (projects.length > 1) {
 
 	/** Counts character sheets with at least one relation line, stopping early once it hits 2 (all this check needs to know). */
 	private async countRelatedCharacterSheets(project: StoryProject): Promise<number> {
-		const characters = this.plugin.entityIndex.list(project.rootPath, 'character');
+		const characters = this.plugin.entityIndex.listShared(project.rootPath, 'character');
 		let count = 0;
 		for (const entity of characters) {
 			if (count >= 2) break;
@@ -1156,7 +1169,7 @@ if (projects.length > 1) {
 
 	/** Counts character sheets with at least one FAMILY-type relation line (parent/child, grand-, aunt, ward, cousin…), stopping early once it hits 2. */
 	private async countFamilyRelationSheets(project: StoryProject): Promise<number> {
-		const characters = this.plugin.entityIndex.list(project.rootPath, 'character');
+		const characters = this.plugin.entityIndex.listShared(project.rootPath, 'character');
 		let count = 0;
 		for (const entity of characters) {
 			if (count >= 2) break;
@@ -1434,15 +1447,14 @@ if (projects.length > 1) {
 		if (!canUse('prose-coach')) return;
 		const root = project.rootPath;
 		const ordered = this.orderedScenePaths(project, dash);
-		const entities = this.plugin.entityIndex.list(root, 'character');
+		const entities = this.plugin.entityIndex.listShared(root, 'character');
 		const characters = entities.map((e) => ({ path: e.file.path, name: e.name }));
 		// The project's other Codex names (places, factions, items…), so "Crane Yard"
 		// is the yard and never Halvard Crane. Not events: their titles are sentences
 		// about characters ("Pike Sells the Dive Date") and would swallow them.
-		const inProject = (p: string) => !root || p.startsWith(`${root}/`);
 		const skip = new Set(['character', 'scene', 'event', 'research']);
-		const otherNames = this.plugin.entityIndex.getAllEntities()
-			.filter((e) => !skip.has(e.kind) && inProject(e.file.path))
+		const otherNames = this.plugin.entityIndex.allShared(root)
+			.filter((e) => !skip.has(e.kind))
 			.flatMap((e) => this.plugin.codexNamesOf(e));
 		const patterns = buildNamePatterns(
 			entities.map((e) => ({ path: e.file.path, names: this.plugin.codexNamesOf(e) })),
@@ -1529,22 +1541,35 @@ if (projects.length > 1) {
 		if (!this.plugin.isModuleOn('codex')) return;
 		const root = project.rootPath;
 		const sec = this.section(parent, 'plant', t('setups.dash.title'), t('setups.dash.why'));
-		const sheets = this.plugin.entityIndex.list(root, SETUP_KIND).map((e) => ({ file: e.file, name: e.name }));
+		const sheets = this.plugin.entityIndex.listShared(root, SETUP_KIND).map((e) => ({ file: e.file, name: e.name }));
+		// Setups live in the series' shared Codex: a book's Dashboard shows the ones about this book.
+		const scope = this.plugin.entityIndex.scopeFor(root);
+		// "In this book" = no other book's folder sits closer: Book 1 can live in the series folder itself, with the others inside it.
+		const roots = projectRoots(this.app);
+		const inBook = (path: string) => assignRoot(path, roots) === root;
+		const isBook = scope.seriesId !== null && scope.books.some((b) => b.root === root);
+		const pathById = new Map(this.plugin.entityIndex.allShared(root).flatMap((e) => (e.entityId ? [[e.entityId, e.file.path] as const] : [])));
+		const about = !isBook ? undefined
+			: (file: TFile, marks: readonly SetupMark[], lk: PlaceLookups) => (scope.home !== root && inBook(file.path)) || aboutBook(marks, (m) => {
+				const target = m.target;
+				if (target.kind === 'text') return [lk.anchorPath(target.anchor)].filter((p): p is string => p !== null);
+				if (target.kind === 'card') return [lk.gridPath?.(target.gridId) ?? null].filter((p): p is string => p !== null);
+				const sheet = pathById.get(target.entityId);
+				return [...(sheet ? [sheet] : []), ...lk.entityScenes(target.entityId)];
+			}, inBook);
 		renderDashboardSetups(sec, {
 			app: this.app,
 			root,
 			sheets,
+			about,
 			places: this.plugin.setupPlaces,
 			openSheet: (file) => void this.plugin.openCodex(root, file.path, undefined, this.leaf),
 			openBoard: () => void this.plugin.openSetupsBoard(root),
 		}).catch(reportError);
 	}
 
-	/** The project's scenes in the Writing tab's (manuscript) order. */
+	/** The project's scenes in the Writing tab's (manuscript) order; for a whole series, book after book. */
 	private orderedScenePaths(project: StoryProject, dash: DashboardSettings): string[] {
-		const root = project.rootPath;
-		const scenesPrefix = root ? `${root}/Scenes/` : 'Scenes/';
-		const docs = this.app.vault.getMarkdownFiles().filter((f) => f.path.startsWith(scenesPrefix)).map((f) => f.path);
 		const ordered: string[] = [];
 		const walk = (nodes: SceneTreeNode[]) => {
 			for (const n of nodes) {
@@ -1552,7 +1577,11 @@ if (projects.length > 1) {
 				walk(n.children);
 			}
 		};
-		walk(resolveSceneTree(dash.sceneTree?.[root], dash.sceneOrder?.[root], docs));
+		const notes = this.app.vault.getMarkdownFiles().map((f) => f.path);
+		for (const root of manuscriptRoots(project.rootPath, liveSeriesSettings())) {
+			const scenesPrefix = root ? `${root}/Scenes/` : 'Scenes/';
+			walk(resolveSceneTree(dash.sceneTree?.[root], dash.sceneOrder?.[root], notes.filter((p) => p.startsWith(scenesPrefix))));
+		}
 		return ordered;
 	}
 

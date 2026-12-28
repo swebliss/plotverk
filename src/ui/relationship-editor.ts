@@ -206,7 +206,7 @@ export function mountRelationshipEditor(
 
 		const jobs: Array<Promise<RelEntity | null>> = [];
 		for (const kind of getCodexKindOrder()) {
-			for (const info of plugin.entityIndex.list(projectRoot, kind)) {
+			for (const info of plugin.entityIndex.listShared(projectRoot, kind)) {
 				jobs.push(
 					opts.app.vault.cachedRead(info.file).then((text) => {
 						const parsed = parseEntityDocument(text, info.file.basename);

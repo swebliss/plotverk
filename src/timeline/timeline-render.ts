@@ -47,9 +47,9 @@ import { SvgGradientDefs, solidFromColor } from '../utils/svg-gradient';
 import { getContrastColor } from '../utils/color-contrast';
 import { ColorPickerPopover } from '../ui/color-picker-popover';
 import { colorPersistCallbacks } from '../ui/color-persist';
-import { createEntityFile, findFocusScopes } from '../entities/entity-manager';
+import { createEntityFile, findFocusScopes, warnSharedName } from '../entities/entity-manager';
 import { renderScreenTitle } from '../ui/top-bar';
-import { ERA_SHEET, EVENT_HOW_LONG, getKindSpec } from '../entities/entity-kinds';
+import { ERA_SHEET, EVENT_HOW_LONG, getKindSpec, placeKinds } from '../entities/entity-kinds';
 import { parseBody, renderBody, applyFields } from '../entities/entity-body';
 import { splitFrontmatter, parseEntityDocument } from '../entities/entity-parse';
 import { renameEntitySheet } from '../entities/sheet-rename';
@@ -65,7 +65,7 @@ import { setPhosphorIcon } from '../utils/icons';
 import { ERA_LABEL_LINE, ERA_LABEL_PAD, EraBand, defaultEraColor, eraBandRect, eraEndDay, isEraHowLong, layoutEraBands, placeEraLabels } from './timeline-eras';
 import { EVENT_ICONS, EventIconEntry, fallbackEventIcon, phosphorIconValue, resolveEventIcon } from '../utils/event-icons';
 import { openSheetEditor } from '../sheet-editor-view';
-import { followPathMoves, pathMoveMark } from '../utils/project-move';
+import { followRootMoves, pathMoveMark } from '../utils/project-move';
 import { t } from '../i18n';
 import { reportError, runSafely } from '../utils/report-error';
 import { processKeepingText } from '../utils/safe-process';
@@ -217,7 +217,22 @@ const UNSORTED_PLOTLINE: Plotline = { id: '', name: 'Unsorted', color: 'var(--te
 export class TimelineController {
 	private app: App;
 
-	private events: TimelineEvent[] = [];
+	private allEvents: TimelineEvent[] = [];
+	/**
+	 * What this timeline draws. With chosen years, a birth or death from outside
+	 * its own folder shows only when it falls in those years: another book's
+	 * people never stretch the years the writer chose here.
+	 */
+	private get events(): TimelineEvent[] {
+		if (!this.allEvents.some((e) => e.elsewhere)) return this.allEvents;
+		const range = this.shownRange();
+		if (!range) return this.allEvents;
+		return this.allEvents.filter((e) => {
+			if (!e.elsewhere) return true;
+			const day = this.absoluteDay(e);
+			return day >= range.startDay && day < range.endDay;
+		});
+	}
 	private undatedEvents: UndatedTimelineEvent[] = [];
 	/** Dated eras (kind 'era'): soft bands behind everything — never in `events`, so they never become badges, bars or columns. */
 	private eras: TimelineEvent[] = [];
@@ -381,7 +396,7 @@ export class TimelineController {
 		const data = this.ctrlHost.getData();
 		this.orientation = data.viewSettings.orientation ?? 'vertical';
 		const { dated, undated, eras } = collectTimelineData(this.app, this.ctrlHost.getProjectRoot(), data.calendar);
-		this.events = dated;
+		this.allEvents = dated;
 		this.undatedEvents = undated;
 		this.eras = eras;
 		this.checkShownRange();
@@ -429,8 +444,8 @@ export class TimelineController {
 		const { dated, undated, eras } = collectTimelineData(this.app, this.ctrlHost.getProjectRoot(), this.data().calendar);
 		// The first events arriving (Obsidian's file index was still loading when
 		// the view opened) deserve the same fit an opening view gets.
-		const firstEvents = this.events.length === 0 && this.eras.length === 0 && dated.length + eras.length > 0;
-		this.events = dated;
+		const firstEvents = this.allEvents.length === 0 && this.eras.length === 0 && dated.length + eras.length > 0;
+		this.allEvents = dated;
 		this.undatedEvents = undated;
 		this.eras = eras;
 		this.syncEraKeyRow();
@@ -2425,11 +2440,16 @@ export class TimelineController {
 			this.showEraContextMenu(e, event, anchor);
 			return;
 		}
+		// A birth or a death is a date on a character's sheet: no event to edit, and
+		// no event date to take off.
+		const ofCharacter = event?.kind === 'character-born' || event?.kind === 'character-died';
 		const menu = new Menu();
-		menu.addItem((item) => item
-			.setTitle(t('timeline.editor.menuEdit'))
-			.setIcon('pencil')
-			.onClick(() => void this.openEventEditor(file)));
+		if (!ofCharacter) {
+			menu.addItem((item) => item
+				.setTitle(t('timeline.editor.menuEdit'))
+				.setIcon('pencil')
+				.onClick(() => void this.openEventEditor(file)));
+		}
 		menu.addItem((item) => item
 			.setTitle(t('timeline.editor.menuColor'))
 			.setIcon('palette')
@@ -2464,8 +2484,8 @@ export class TimelineController {
 				.setIcon('badge-check')
 				.onClick(() => this.plugin.setupActions.pickFromEntity(this.host, anchor, file, 'paid-off')));
 		}
-		menu.addSeparator();
-		if (dated) {
+		if (!ofCharacter) menu.addSeparator();
+		if (dated && !ofCharacter) {
 			menu.addItem((item) => item
 				.setTitle(t('timeline.info.removeDate'))
 				.setIcon('calendar-x')
@@ -2483,7 +2503,7 @@ export class TimelineController {
 						.onClick(() => this.openSetEndDatePopover(anchor, file, event.date)));
 				}
 			}
-		} else {
+		} else if (!dated) {
 			menu.addItem((item) => item
 				.setTitle(t('timeline.info.setDate'))
 				.setIcon('calendar')
@@ -3240,13 +3260,14 @@ export class TimelineController {
 			if (targets.length === 0) {
 				const addBtn = locChips.createEl('button', { cls: 'sg-panel-btn-small', text: t('timeline.editor.addLocation') });
 				addBtn.addEventListener('click', () => {
-					new EntityPickerModal(this.app, projectRoot, 'location', (picked: TFile) => {
+					new EntityPickerModal(this.app, projectRoot, placeKinds(), (picked: TFile) => {
 						// Single Location: any previously linked place gives way.
 						for (const old of parseWikilinks(locationValue)) locationValue = removeWikilink(locationValue, old);
+						warnSharedName(this.app, projectRoot, picked);
 						locationValue = addWikilink(locationValue, picked.basename);
 						void commitField('Location', locationValue);
 						renderLocation();
-					}).open();
+					}, undefined, t('timeline.editor.searchPlace')).open();
 				});
 			}
 		};
@@ -3277,6 +3298,7 @@ export class TimelineController {
 			const addBtn = partChips.createEl('button', { cls: 'sg-panel-btn-small', text: t('timeline.editor.addParticipant') });
 			addBtn.addEventListener('click', () => {
 				new EntityPickerModal(this.app, projectRoot, 'character', (picked: TFile) => {
+					warnSharedName(this.app, projectRoot, picked);
 					participantsValue = addWikilink(participantsValue, picked.basename);
 					void commitField('Key Participants', participantsValue);
 					renderParticipants();
@@ -3624,7 +3646,7 @@ export class TimelineController {
 			async (name, fields, aliases, start) => {
 				let file: TFile;
 				try {
-					file = await createEntityFile(this.app, followPathMoves(projectRoot, moveMark), 'event', name, fields, aliases, start?.cleanSlate);
+					file = await createEntityFile(this.app, followRootMoves(projectRoot, moveMark), 'event', name, fields, aliases, start?.cleanSlate);
 				} catch (err) {
 					// Nothing back: the sheet editor stays open with the writer's work.
 					new Notice(t('codex.notice.createFailed', { kind: 'event', msg: err instanceof Error ? err.message : '' }));

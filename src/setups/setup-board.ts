@@ -178,7 +178,7 @@ function renderCard(parent: HTMLElement, s: BoardSetup, host: BoardHost): void {
 		card.addClass('is-planned');
 		text.appendText(planLine(plan, true));
 	} else {
-		const line = stageLine(s.state, s.summary.stageChapter, true);
+		const line = stageLine(s.state, s.summary.stageChapter, true, s.summary.books);
 		// The stage word in bold, the rest plain: "**Reminded** in Chapter 14".
 		const word = stageWord(s.state);
 		text.createEl('b', { text: word });

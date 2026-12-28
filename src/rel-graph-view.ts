@@ -8,7 +8,7 @@ import { buildCustomRegistry, fieldsToRelationSections, findHierarchyLoops, Line
 import { edgeGeometry, dashArrayFor, needsRoundCap, intensityStops } from './utils/edge-style';
 import { GraphSimulation, SimLinkInput, ForceSettings, DEFAULT_FORCE_SETTINGS } from './utils/force-sim';
 import { setPhosphorIcon } from './utils/icons';
-import { makeSvg, truncate, pointerDist, isTap, nodeFamily, nodeShapeOutline, NODE_FAMILIES, NODE_FAMILY_COLOR, NODE_HOVER_R, NodeFamily } from './utils/graph-shared';
+import { canGroupBy, makeSvg, truncate, pointerDist, isTap, nodeFamily, nodeShapeOutline, NODE_FAMILIES, NODE_FAMILY_COLOR, NODE_HOVER_R, NodeFamily } from './utils/graph-shared';
 import { renderSearchableSelect, SearchableOption, SearchableSelectHandle } from './ui/searchable-select';
 import { StorygridOutlineView } from './outline-view';
 import { pickScopeRoot } from './utils/scope-pick';
@@ -447,7 +447,7 @@ export class RelGraphController {
 	private async loadEntities(scopeRoot: string): Promise<GraphEntityInput[]> {
 		const out: GraphEntityInput[] = [];
 		for (const kind of getCodexKindOrder()) {
-			for (const info of this.plugin.entityIndex.list(scopeRoot, kind)) {
+			for (const info of this.plugin.entityIndex.listShared(scopeRoot, kind)) {
 				try {
 					const text = await this.app.vault.cachedRead(info.file);
 					const parsed = parseEntityDocument(text, info.file.basename);
@@ -686,7 +686,7 @@ export class RelGraphController {
 		}
 	}
 
-	/** Popover checklist of scope factions/locations, anchored under the group button. */
+	/** Popover checklist of the story's groups and places, anchored under the group button. */
 	private toggleGroupPopover(wrap: HTMLElement, btn: HTMLElement): void {
 		if (this.groupPopoverOpen) { this.closeGroupPopover(); return; }
 		this.groupPopoverOpen = true;
@@ -695,11 +695,11 @@ export class RelGraphController {
 		this.groupPopoverEl = popover;
 
 		const groupNodes = (this.allGraphData?.nodes ?? [])
-			.filter((n) => n.kind === 'faction' || n.kind === 'location')
+			.filter((n) => canGroupBy(n.kind))
 			.sort((a, b) => a.name.localeCompare(b.name));
 
 		if (groupNodes.length === 0) {
-			popover.createDiv({ cls: 'sg-rg-group-popover-empty', text: 'No factions or locations yet.' });
+			popover.createDiv({ cls: 'sg-rg-group-popover-empty', text: 'No groups or places yet.' });
 		} else {
 			for (const node of groupNodes) {
 				const row = popover.createEl('label', { cls: 'sg-rg-group-popover-row' });

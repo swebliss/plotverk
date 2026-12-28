@@ -622,6 +622,19 @@ export function getCodexKindOrder(): EntityKind[] {
 	return [...kindOrder];
 }
 
+/** Kinds that left the sidebar but still have sheets out there: every picker must keep finding them. */
+const RETIRED_CODEX_KINDS: readonly EntityKind[] = ['location', 'system', 'research'];
+
+/** Every kind whose sheets a picker offers: all of the Codex, the writer's own kinds and the retired ones. Never chapters, events (each book has its own) or setups. */
+export function pickableKinds(): EntityKind[] {
+	return [...new Set([...kindOrder, ...RETIRED_CODEX_KINDS])].filter((k) => k !== 'scene' && k !== 'event' && k !== SETUP_SPEC.kind);
+}
+
+/** Every kind that is a place, the retired "Location" included. */
+export function placeKinds(): EntityKind[] {
+	return [...(CODEX_GROUPS.find((g) => g.id === 'places')?.kinds ?? []), 'location'];
+}
+
 /**
  * The Codex sidebar's two-level structure: the nine shipped groups, plus a
  * trailing "Your Own" group holding any user-defined custom kinds. Groups with

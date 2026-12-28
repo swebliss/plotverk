@@ -5,15 +5,21 @@ import type StorygridPlugin from './main';
 import { setPhosphorIcon } from './utils/icons';
 import { isSafetyNetPath } from './utils/safety-paths';
 import { findFocusScopes, StoryProject } from './entities/entity-manager';
+import { codexScopeFor, liveSeriesSettings, staysWithBook } from './entities/series-scope';
 import { getCodexKindOrder, getKindSpec } from './entities/entity-kinds';
 import { ensureDashboard } from './dashboard-view';
 import {
 	buildHistory, formatDayHeading, isoToLocalDay,
-	DayBucket, TaskDoneEvent, WordsEvent, SprintEvent, EntityCreatedEvent, TextChangeEvent,
+	DayBucket, TaskDoneEvent, WordsEvent, SprintEvent, EntityCreatedEvent, TextChangeEvent, GridMoveEvent,
 	EntityCreationRecord,
 } from './utils/history';
 import { cleanTextChanges, placesIn, TextChangeRecord } from './utils/text-changes';
 import { notesWord, placesWord, TEXT_CHANGES_EVENT } from './refs/alias-follow-service';
+import { cleanGridMoves, GridMoveRecord } from './utils/grid-moves';
+import { GRID_MOVES_EVENT } from './grid-move-service';
+import { GATHER_EVENT } from './gather-service';
+import type { GatherRecord } from './utils/gather-records';
+import type { GatherEvent } from './utils/history';
 import { reportError } from './utils/report-error';
 import { getLocale, hasKey, t } from './i18n';
 
@@ -68,6 +74,12 @@ export class StorygridHistoryView extends ItemView {
 		const textHandler = () => void this.render();
 		plotverkEvents.addEventListener(TEXT_CHANGES_EVENT, textHandler);
 		this.register(() => plotverkEvents.removeEventListener(TEXT_CHANGES_EVENT, textHandler));
+		// Same for Plot Grid cards moved together.
+		plotverkEvents.addEventListener(GRID_MOVES_EVENT, textHandler);
+		this.register(() => plotverkEvents.removeEventListener(GRID_MOVES_EVENT, textHandler));
+		// And for sheets gathered into the series Codex.
+		plotverkEvents.addEventListener(GATHER_EVENT, textHandler);
+		this.register(() => plotverkEvents.removeEventListener(GATHER_EVENT, textHandler));
 
 		// Follow the globally active project
 		const projectHandler = () => void this.render();
@@ -102,18 +114,39 @@ export class StorygridHistoryView extends ItemView {
 	// ── Data ─────────────────────────────────────────────────────────────────
 
 	/**
-	 * Text changes kept for this project, for a series it sits in (a series
-	 * Codex sheet) and for books inside it (a series showing its books'). The
-	 * vault-root key ('') matches only the vault-root project.
+	 * Is what was kept for `key` part of this project's history? Its own, a
+	 * folder it sits in or that sits in it, and its series: a book shows what
+	 * happened in the series folder and the series what happened in its books,
+	 * wherever those books are kept. The vault-root key ('') matches only the
+	 * vault-root project.
 	 */
+	private relatedTo(root: string): (key: string) => boolean {
+		const scope = codexScopeFor(root, liveSeriesSettings());
+		return (key) => key === root
+			|| (root !== '' && key.startsWith(`${root}/`))
+			|| (key !== '' && root.startsWith(`${key}/`))
+			|| (scope.seriesId !== null && (root === scope.home ? scope.books.some((b) => b.root === key) : key === scope.home));
+	}
+
+	/** Text changes kept for this project and the projects related to it. */
 	private collectTextChanges(root: string): TextChangeRecord[] {
 		const out: TextChangeRecord[] = [];
 		const map = this.plugin.settings.dashboard?.textChanges ?? {};
+		const related = this.relatedTo(root);
 		for (const [key, list] of Object.entries(map)) {
-			const related = key === root
-				|| (root !== '' && key.startsWith(`${root}/`))
-				|| (key !== '' && root.startsWith(`${key}/`));
-			if (related) out.push(...cleanTextChanges(list));
+			if (related(key)) out.push(...cleanTextChanges(list));
+		}
+		return out;
+	}
+
+	/** Group moves kept for this project and the projects related to it (same rule as text changes). */
+	private collectGridMoves(root: string): GridMoveRecord[] {
+		const out: GridMoveRecord[] = [];
+		const map = this.plugin.settings.dashboard?.gridMoves ?? {};
+		const related = this.relatedTo(root);
+		for (const [key, list] of Object.entries(map)) {
+			// The live records (not copies): Undo flips their state.
+			if (related(key) && Array.isArray(list)) out.push(...list.filter((r) => cleanGridMoves([r]).length > 0));
 		}
 		return out;
 	}
@@ -121,7 +154,9 @@ export class StorygridHistoryView extends ItemView {
 	private collectEntityCreations(root: string): EntityCreationRecord[] {
 		const records: EntityCreationRecord[] = [];
 		for (const kind of getCodexKindOrder()) {
-			for (const info of this.plugin.entityIndex.list(root, kind)) {
+			// A series shares one Codex: its characters and places show in every book's history. Scenes, events and research stay with their book.
+			const index = this.plugin.entityIndex;
+			for (const info of staysWithBook(kind) ? index.listOwn(root, kind) : index.listShared(root, kind)) {
 				records.push({
 					kind,
 					name: info.name,
@@ -182,7 +217,11 @@ export class StorygridHistoryView extends ItemView {
 
 		const textChanges = this.collectTextChanges(project.rootPath);
 
-		const buckets = buildHistory({ todos, typedWords, sprints, entityCreations, textChanges });
+		const gridMoves = this.collectGridMoves(project.rootPath);
+
+		// One gather touches the whole series: it shows for the series and for each of its books.
+		const gathers = this.plugin.gather.recordsFor(project.rootPath);
+		const buckets = buildHistory({ todos, typedWords, sprints, entityCreations, textChanges, gridMoves, gathers });
 
 		if (buckets.length === 0) {
 			const empty = body.createDiv({ cls: 'sg-history-empty' });
@@ -210,6 +249,8 @@ export class StorygridHistoryView extends ItemView {
 		const entityEvents = bucket.events.filter((e): e is EntityCreatedEvent => e.type === 'entity-created');
 		const sprintEvents = bucket.events.filter((e): e is SprintEvent        => e.type === 'sprint');
 		const textEvents   = bucket.events.filter((e): e is TextChangeEvent    => e.type === 'text-change');
+		const moveEvents   = bucket.events.filter((e): e is GridMoveEvent      => e.type === 'grid-move');
+		const gatherEvents = bucket.events.filter((e): e is GatherEvent        => e.type === 'gather');
 
 		// Tasks
 		if (taskEvents.length === 1) {
@@ -262,6 +303,12 @@ export class StorygridHistoryView extends ItemView {
 
 		// Changes to the text (newest first), each with its own Undo / Redo
 		for (const e of [...textEvents].reverse()) this.renderTextChange(events, e.record);
+
+		// Plot Grid cards moved together (newest first), each with its own Undo / Redo
+		for (const e of [...moveEvents].reverse()) this.renderGridMove(events, e.record);
+
+		// Sheets gathered into the series Codex, with Undo
+		for (const e of [...gatherEvents].reverse()) this.renderGather(events, e.record);
 	}
 
 	private renderEvent(parent: HTMLElement, icon: string, fallback: string, text: string): HTMLElement {
@@ -291,6 +338,48 @@ export class StorygridHistoryView extends ItemView {
 		btn.addEventListener('click', () => {
 			btn.disabled = true;
 			this.plugin.aliasFollow.replay(record.id, applied ? 'undo' : 'redo')
+				.catch(reportError)
+				.finally(() => { btn.disabled = false; });
+		});
+	}
+
+	/** Gathered 3 sheets into the series Codex · Undo — or, once undone, the plain fact. */
+	private renderGather(parent: HTMLElement, record: GatherRecord): void {
+		const applied = record.state === 'applied';
+		const vars = { count: record.count, series: record.seriesName };
+		const key = `history.event.gather${applied ? '' : '.undone'}${record.count === 1 ? '.one' : ''}`;
+		const row = this.renderEvent(parent, 'books', '▣', t(key, vars));
+		row.addClass('sg-history-event--text-change');
+		if (!applied) {
+			row.addClass('is-undone');
+			return;
+		}
+		const btn = row.createEl('button', { cls: 'sg-history-event-action', text: t('gather.undo') });
+		btn.setAttr('aria-label', t('history.event.gather.undoAria', vars));
+		btn.addEventListener('click', () => {
+			btn.disabled = true;
+			this.plugin.gather.undo(record.id)
+				.catch(reportError)
+				.finally(() => { btn.disabled = false; });
+		});
+	}
+
+	/** Moved 4 cards in “Book One” · Undo — or, once undone, · Redo. */
+	private renderGridMove(parent: HTMLElement, record: GridMoveRecord): void {
+		const applied = record.state === 'applied';
+		const vars = { count: record.count, grid: record.gridName };
+		const row = this.renderEvent(parent, 'squares-four', '▦',
+			applied ? t('history.event.gridMove', vars) : t('history.event.gridMove.undone', vars));
+		row.addClass('sg-history-event--text-change');
+		if (!applied) row.addClass('is-undone');
+		const btn = row.createEl('button', {
+			cls: 'sg-history-event-action',
+			text: applied ? t('gridMove.undo') : t('gridMove.redo'),
+		});
+		btn.setAttr('aria-label', applied ? t('history.event.gridMove.undoAria', vars) : t('history.event.gridMove.redoAria', vars));
+		btn.addEventListener('click', () => {
+			btn.disabled = true;
+			this.plugin.gridMoves.replay(record.id, applied ? 'undo' : 'redo')
 				.catch(reportError)
 				.finally(() => { btn.disabled = false; });
 		});

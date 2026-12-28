@@ -1,5 +1,5 @@
 import { plotverkEvents } from './utils/plotverk-events';
-import { followPathMoves, movedPath, movedRoot, onPathMove, pathMoveMark } from './utils/project-move';
+import { followRootMoves, movedPath, movedRoot, onPathMove, pathMoveMark } from './utils/project-move';
 import { ItemView, WorkspaceLeaf, TFile, Notice, Menu, FuzzySuggestModal, App, MarkdownRenderer, Platform, ViewStateResult, Keymap, PaneType } from 'obsidian';
 import type StorygridPlugin from './main';
 import type { SocialMapsTab } from './social-maps-view';
@@ -16,7 +16,11 @@ import {
 	findCodexScopes,
 	createEntityFile,
 	kindForFile,
+	projectRootFromGridPath,
+	sheetPlaceLabels,
 } from './entities/entity-manager';
+import { scopeHoldsRoot, staysWithBook } from './entities/series-scope';
+import { GatherModal } from './modals/gather-modal';
 import { parseEntityDocument, sheetFields, builtInFrontmatterValue } from './entities/entity-parse';
 import { renameEntitySheet } from './entities/sheet-rename';
 import { buildEntityTree, descendantNames, EntityTreeNode } from './entities/entity-tree';
@@ -31,7 +35,6 @@ import { SETUP_KIND, readSetup, setupDescription } from './setups/setup-store';
 import { renderSetupBoard, renderSetupsExplainer } from './setups/setup-board';
 import { renderSheetLines } from './setups/sheet-lines';
 import { summarizeSetup } from './setups/book-order';
-import { scopeToBook } from './refs/project-scope';
 import { VirtualScroller } from './ui/virtual-scroller';
 import { renderFieldWidget } from './ui/field-widgets';
 import {
@@ -219,7 +222,8 @@ export class StorygridCodexView extends ItemView {
 		return (
 			path === this.projectRoot ||
 			path.startsWith(this.projectRoot + '/') ||
-			this.projectRoot.startsWith(path + '/')
+			this.projectRoot.startsWith(path + '/') ||
+			this.plugin.entityIndex.touchesScope(this.projectRoot, path)
 		);
 	}
 
@@ -416,7 +420,10 @@ export class StorygridCodexView extends ItemView {
 		// Dashboard-selected project is the primary source of truth
 		const activeRoot = this.plugin.settings.activeProjectRoot;
 		if (activeRoot) {
+			// A book in a series opens its series' shared Codex, also when the book's folder is elsewhere.
+			const home = this.plugin.entityIndex.scopeFor(activeRoot).home;
 			const fromDash = scopes.find((p) => p.rootPath === activeRoot)
+				?? scopes.find((p) => p.rootPath === home)
 				?? scopes.find((p) => activeRoot.startsWith(p.rootPath + '/'));
 			if (fromDash) {
 				this.projectRoot = fromDash.rootPath;
@@ -737,14 +744,18 @@ export class StorygridCodexView extends ItemView {
 		if (kind === SETUP_KIND) {
 			page.addClass('sg-detail--setup-page');
 			const setupRoot = this.plugin.entityIndex.rootFor(file.path);
-			const lookups = setupRoot !== null ? await this.plugin.setupPlaces.lookups(setupRoot) : undefined;
+			const lookups = setupRoot !== null ? await this.plugin.setupPlaces.lookups(setupRoot, { series: true }) : undefined;
 			if (gen !== this._renderGen) return;
+			const linkable = this.plugin.entityIndex.entriesFor(file.path);
+			const places = setupRoot === null ? new Map<string, string>() : sheetPlaceLabels(this.app, setupRoot, linkable);
 			await renderSetupSheet(page, {
 				lookups,
 				app: this.app,
 				component: this,
 				setupIndex: this.plugin.setupIndex,
 				entities: () => this.plugin.entityIndex.getAllEntities(),
+				linkable: () => linkable,
+				placeOf: (e) => places.get(e.file.path),
 				openEntity: (target) => {
 					this.cameFrom.push(file.path);
 					this.detailPath = target.path;
@@ -1007,10 +1018,10 @@ export class StorygridCodexView extends ItemView {
 
 	private async renderSheetSetupLines(main: HTMLElement, file: TFile, name: string): Promise<void> {
 		const gen = this._renderGen;
-		const id: unknown = this.app.metadataCache.getFileCache(file)?.frontmatter?.['storygrid-id'];
+		const id = this.plugin.referenceIndex.getEntityIdForPath(file.path);
 		const root = this.plugin.entityIndex.rootFor(file.path);
-		if (typeof id !== 'string' || !id || root === null) return;
-		const lookups = await this.plugin.setupPlaces.lookups(root);
+		if (!id || root === null) return;
+		const lookups = await this.plugin.setupPlaces.lookups(root, { series: true });
 		if (gen !== this._renderGen || !main.isConnected) return;
 		renderSheetLines(main, {
 			app: this.app,
@@ -1018,7 +1029,7 @@ export class StorygridCodexView extends ItemView {
 			name,
 			entityId: id,
 			root,
-			bookEntities: scopeToBook(this.plugin.entityIndex.getAllEntities(), file.path, (e) => ({ path: e.file.path, kind: e.kind })),
+			bookEntities: this.plugin.entityIndex.entriesFor(file.path),
 			lookups,
 			scenes: this.plugin.referenceIndex.getEntityScenes(id),
 			openSetup: (sheet) => {
@@ -1201,7 +1212,7 @@ export class StorygridCodexView extends ItemView {
 	private async hasFamilyInProject(projectRoot: string, path: string): Promise<boolean> {
 		const jobs: Array<Promise<RelEntity | null>> = [];
 		for (const kind of getCodexKindOrder()) {
-			for (const info of this.plugin.entityIndex.list(projectRoot, kind)) {
+			for (const info of this.plugin.entityIndex.listShared(projectRoot, kind)) {
 				jobs.push(this.app.vault.cachedRead(info.file).then((text) => {
 					const parsed = parseEntityDocument(text, info.file.basename);
 					return { path: info.file.path, name: info.file.basename, kind, sections: fieldsToRelationSections(parsed.fields) };
@@ -1384,7 +1395,7 @@ export class StorygridCodexView extends ItemView {
 			const kidsEl = groupEl.createDiv({ cls: 'sg-codex-nav-group-kinds' });
 			for (const kind of group.kinds) {
 				const spec = getKindSpec(kind);
-				const count = this.plugin.entityIndex.list(project.rootPath, kind).length;
+				const count = this.plugin.entityIndex.listShared(project.rootPath, kind).length;
 
 				const item = kidsEl.createDiv({ cls: 'sg-codex-nav-item' });
 				item.setAttribute('role', 'button');
@@ -1436,6 +1447,55 @@ export class StorygridCodexView extends ItemView {
 		plus.addEventListener('click', () => this.createEntity(project, this.activeKind));
 	}
 
+	/**
+	 * A series whose books still keep sheets of their own. The first time: what
+	 * was found, why, and what the writer can choose. After that one quiet line,
+	 * until it is put away. Nothing moves from here.
+	 */
+	private renderGatherOffer(gallery: HTMLElement, project: StoryProject): void {
+		if (staysWithBook(this.activeKind)) return;
+		const seriesId = this.plugin.gather.scopeFor(project.rootPath)?.seriesId;
+		const settings = this.plugin.settings;
+		if (!seriesId || settings.gatherOfferHidden?.includes(seriesId)) return;
+		// Nothing that could move: everything works as it is, so nothing to say.
+		const { movable } = this.plugin.gather.split(project.rootPath);
+		if (movable === 0) return;
+		const first = !settings.gatherExplained?.includes(seriesId);
+		// The explanation can be taller than the Table view: let the page scroll.
+		gallery.toggleClass('sg-codex-gallery--explained', first);
+		const line = gallery.createDiv({ cls: `sg-codex-gather${first ? ' sg-codex-gather--first' : ''}` });
+		const words = line.createDiv({ cls: 'sg-codex-gather-text' });
+		if (first) {
+			words.createEl('h4', { text: t('gather.first.title') });
+			for (const text of this.plugin.gather.explanation(project.rootPath)) words.createEl('p', { text });
+		} else {
+			words.setText(movable === 1 ? t('gather.offer.one') : t('gather.offer', { count: movable }));
+		}
+		const buttons = line.createDiv({ cls: 'sg-codex-gather-buttons' });
+		buttons.createEl('button', { cls: 'sg-codex-btn', text: t('gather.offer.see') })
+			.addEventListener('click', () => {
+				this.plugin.gather.markExplained(project.rootPath);
+				if (first) {
+					// Read once: the quiet line takes its place.
+					const next = line.nextSibling;
+					line.remove();
+					this.renderGatherOffer(gallery, project);
+					const quiet = gallery.lastElementChild;
+					if (quiet?.hasClass('sg-codex-gather')) gallery.insertBefore(quiet, next);
+				}
+				new GatherModal(this.app, this.plugin.gather, project.rootPath).open();
+			});
+		buttons.createEl('button', { cls: 'sg-codex-gather-later', text: first ? t('gather.first.leave') : t('gather.offer.later') })
+			.addEventListener('click', () => {
+				this.plugin.gather.markExplained(project.rootPath);
+				gallery.removeClass('sg-codex-gallery--explained');
+				(this.plugin.settings.gatherOfferHidden ??= []).push(seriesId);
+				runSafely(this.plugin.saveSettingsQuiet());
+				line.remove();
+				new Notice(t('gather.offer.hidden'));
+			});
+	}
+
 	private renderGallery(body: HTMLElement, project: StoryProject): void {
 		const spec = getKindSpec(this.activeKind);
 		// A previous render's scroller (if any) is now detached — tear it down.
@@ -1455,7 +1515,7 @@ export class StorygridCodexView extends ItemView {
 			this.renderPhoneNavButton(sectionHead, spec);
 			const headText = sectionHead.createDiv({ cls: 'sg-codex-section-head-text' });
 			const h3 = headText.createEl('h3', { text: spec.plural });
-			const count = this.plugin.entityIndex.list(project.rootPath, this.activeKind).length;
+			const count = this.plugin.entityIndex.listShared(project.rootPath, this.activeKind).length;
 			if (count > 0) h3.createSpan({ cls: 'sg-codex-section-count', text: String(count) });
 
 			// The Setups board has no card/list choice and one way to add (the add line
@@ -1520,6 +1580,8 @@ export class StorygridCodexView extends ItemView {
 
 		// The "New …" button sits in the top bar (computer/tablet); phones use the + above.
 
+		this.renderGatherOffer(gallery, project);
+
 		// Setups: the board (three stages) instead of a gallery.
 		if (this.activeKind === SETUP_KIND) {
 			viewToggle.hide();
@@ -1531,7 +1593,7 @@ export class StorygridCodexView extends ItemView {
 		}
 
 		// Entities (filtered by search)
-		let entities = this.plugin.entityIndex.list(project.rootPath, this.activeKind);
+		let entities = this.plugin.entityIndex.listShared(project.rootPath, this.activeKind);
 		const q = this.searchQuery.trim().toLowerCase();
 		if (q) {
 			entities = entities.filter(
@@ -1544,7 +1606,7 @@ export class StorygridCodexView extends ItemView {
 		// Table view: one row per sheet, a column per short fact (Places too, as flat rows).
 		if (this.viewMode === 'table' && entities.length > 0) {
 			if (spec.displayShape === 'row') this.renderQuickAdd(gallery, project);
-			this.renderTable(gallery, entities, this.plugin.entityIndex.list(project.rootPath, this.activeKind));
+			this.renderTable(gallery, entities, this.plugin.entityIndex.listShared(project.rootPath, this.activeKind));
 			return;
 		}
 
@@ -1705,7 +1767,7 @@ export class StorygridCodexView extends ItemView {
 	/** The columns the open kind offers. From every sheet of the kind, so a search never changes them. */
 	private refreshTableGroups(project: StoryProject): void {
 		const kind = this.activeKind;
-		this.tableGroups = tableColumnGroups(kind, this.plugin.entityIndex.list(project.rootPath, kind).map((e) => {
+		this.tableGroups = tableColumnGroups(kind, this.plugin.entityIndex.listShared(project.rootPath, kind).map((e) => {
 			const cache = this.app.metadataCache.getFileCache(e.file);
 			return {
 				frontmatter: cache?.frontmatter ?? null,
@@ -2379,7 +2441,7 @@ export class StorygridCodexView extends ItemView {
 	private pickParentFor(entity: EntityInfo): void {
 		const project = this.currentProject();
 		if (!project) return;
-		const all = this.plugin.entityIndex.list(project.rootPath, 'location');
+		const all = this.plugin.entityIndex.listShared(project.rootPath, 'location');
 		// A location can't move under itself or anything inside it
 		const blocked = descendantNames(all, entity.name);
 		const candidates = all.filter((e) => !blocked.has(e.name.toLowerCase()));
@@ -2758,10 +2820,14 @@ export class StorygridCodexView extends ItemView {
 	private async editEntity(entity: EntityInfo): Promise<void> {
 		// Reading the sheet, remembering it as it is on disk and writing it back
 		// are shared with every other place that edits a sheet (entities/sheet-edit).
+		// Another story kept inside the series folder is listed here, but its sheets belong to that story alone.
+		const own = this.plugin.entityIndex.rootFor(entity.file.path);
+		const scope = this.projectRoot !== null ? this.plugin.entityIndex.scopeFor(this.projectRoot) : null;
+		const guest = own !== null && !!scope?.seriesId && !scopeHoldsRoot(scope, own);
 		const edit = await prepareSheetEdit(this.plugin, entity.file, {
 			fallbackKind: entity.kind,
 			displayName: entity.name,
-			projectRoot: this.projectRoot ?? undefined,
+			projectRoot: guest ? own : this.projectRoot ?? undefined,
 			onSaved: (file, oldPath) => {
 				// Still showing this sheet after a rename: keep showing it at its new place.
 				if (this.detailPath === oldPath) this.detailPath = file.path;
@@ -2775,11 +2841,11 @@ export class StorygridCodexView extends ItemView {
 	/** The Setups board: every setup of the book, by stage, with chapters. */
 	private async renderSetupsBoard(host: HTMLElement, project: StoryProject): Promise<void> {
 		const gen = this._renderGen;
-		const lookups = await this.plugin.setupPlaces.lookups(project.rootPath);
+		const lookups = await this.plugin.setupPlaces.lookups(project.rootPath, { series: true });
 		if (gen !== this._renderGen || !host.isConnected) return;
 		const q = this.searchQuery.trim().toLowerCase();
 		const actions = this.plugin.setupActions;
-		const setups = this.plugin.entityIndex.list(project.rootPath, SETUP_KIND)
+		const setups = this.plugin.entityIndex.listShared(project.rootPath, SETUP_KIND)
 			.filter((e) => !q || e.name.toLowerCase().includes(q))
 			.map((e) => {
 				const info = readSetup(this.app, e.file, e.name);
@@ -2830,7 +2896,7 @@ export class StorygridCodexView extends ItemView {
 			input.disabled = true;
 			btn.disabled = true;
 			try {
-				await createEntityFile(this.app, project.rootPath, kind, name, []);
+				await createEntityFile(this.app, this.rootForNew(project, kind), kind, name, []);
 				void this.renderAll();
 			} catch (err) {
 				new Notice(t('codex.notice.createFailed', { kind, msg: err instanceof Error ? err.message : '' }));
@@ -2844,7 +2910,17 @@ export class StorygridCodexView extends ItemView {
 		btn.addEventListener('click', () => void submit());
 	}
 
+	/** Where a new entry starts from: events and research belong to a book, so in a series' Codex that is the book being worked on. */
+	private rootForNew(project: StoryProject, kind: EntityKind): string {
+		const scope = this.plugin.entityIndex.scopeFor(project.rootPath);
+		if (!staysWithBook(kind) || scope.seriesId === null) return project.rootPath;
+		const book = this.plugin.settings.bookRegistry?.[this.plugin.settings.activeBookId ?? ''];
+		if (book?.seriesId !== scope.seriesId || !book.gridPath) return project.rootPath;
+		return projectRootFromGridPath(book.gridPath);
+	}
+
 	private createEntity(project: StoryProject, kind: EntityKind, parentName?: string): void {
+		const root = this.rootForNew(project, kind);
 		// The editor is a tab: if the project folder is renamed meanwhile, the sheet goes where it is now.
 		const moveMark = pathMoveMark();
 		openSheetEditor(
@@ -2855,7 +2931,7 @@ export class StorygridCodexView extends ItemView {
 			async (name, fields, aliases, start) => {
 				let file: TFile;
 				try {
-					file = await createEntityFile(this.app, followPathMoves(project.rootPath, moveMark), kind, name, fields, aliases, start?.cleanSlate);
+					file = await createEntityFile(this.app, followRootMoves(root, moveMark), kind, name, fields, aliases, start?.cleanSlate);
 				} catch (err) {
 					// Nothing back: the sheet editor stays open with the writer's work.
 					new Notice(t('codex.notice.createFailed', { kind, msg: err instanceof Error ? err.message : '' }));
@@ -2889,7 +2965,7 @@ export class StorygridCodexView extends ItemView {
 					this.templatesForKind(kind).push(tpl);
 					runSafely(this.plugin.saveSettings().then(() => { new Notice(t('codex.notice.templateSaved', { name: tpl.name })); }));
 				},
-				projectRoot: project.rootPath,
+				projectRoot: root,
 				relationChoices: relationChoices(this.plugin.settings.customRelationshipTypes),
 				plugin: this.plugin,
 			}

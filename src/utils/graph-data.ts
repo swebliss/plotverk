@@ -172,15 +172,15 @@ export function nodesWithinDegrees(data: GraphData, startPath: string, degrees: 
 }
 
 /**
- * Characters (or other entities) declaring a `member-of` edge into any of the
- * given group paths (factions/locations). Members only — callers that also
+ * Characters (or other entities) declaring a `member-of` or `resident-of` edge
+ * into any of the given paths (groups and places). Members only — callers that also
  * want the group nodes themselves visible add `groupPaths` to the result.
  */
 export function membersOfGroups(data: GraphData, groupPaths: string[]): Set<string> {
 	const groups = new Set(groupPaths);
 	const members = new Set<string>();
 	for (const edge of data.edges) {
-		if (edge.relType.id === 'member-of' && groups.has(edge.toPath)) members.add(edge.fromPath);
+		if ((edge.relType.id === 'member-of' || edge.relType.id === 'resident-of') && groups.has(edge.toPath)) members.add(edge.fromPath);
 	}
 	return members;
 }

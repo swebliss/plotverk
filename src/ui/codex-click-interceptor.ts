@@ -5,6 +5,17 @@ import { VIEW_TYPE_OUTLINE, StorygridOutlineView } from '../outline-view';
 import { findProjects } from '../entities/entity-manager';
 
 /**
+ * The series folder a shared sheet sits in, when that folder holds no grid of
+ * its own; undefined with Series mode off, or while another series or story is
+ * open (its Codex tab would not show this sheet, so the note opens as usual).
+ */
+function seriesFolderOf(plugin: StorygridPlugin, path: string): string | undefined {
+	const root = plugin.entityIndex.rootFor(path);
+	const seriesId = root === null ? null : plugin.entityIndex.scopeFor(root).seriesId;
+	return root !== null && seriesId !== null && seriesId === plugin.settings.activeSeriesId ? root : undefined;
+}
+
+/**
  * Left-clicking a wikilink to a Codex entity in the editor (reading mode or
  * live preview) opens the entity's read-only preview in the Writers Panel
  * instead of a main-pane tab — the whole point of the sidebar preview cards
@@ -69,7 +80,8 @@ export function registerCodexClickInterceptor(plugin: StorygridPlugin): void {
 
 		const projectRoot = findProjects(plugin.app)
 			.map((p) => p.rootPath)
-			.find((root) => dest.path.startsWith(root ? root + '/' : ''));
+			.find((root) => dest.path.startsWith(root ? root + '/' : ''))
+			?? seriesFolderOf(plugin, dest.path);
 		if (projectRoot === undefined) return;
 
 		// All guards passed — this is genuinely a plain click on a Codex entity

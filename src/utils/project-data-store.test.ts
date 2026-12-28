@@ -1,4 +1,6 @@
 import { DashboardSettings } from '../grid-data';
+import { projectRoots } from '../entities/entity-manager';
+import { configureSeriesScope } from '../entities/series-scope';
 import { FakeVault, fakeApp } from '../test/fake-vault';
 import {
 	flushProjectMirrors,
@@ -92,6 +94,60 @@ describe('recovery', () => {
 		expect(d.todos[ROOT][0].text).toBe('old copy');
 	});
 
+	it('brings back what a whole series kept, though its folder has no grid of its own', async () => {
+		const v = new FakeVault();
+		v.seed('Saga/Book One/a.storygrid', '{}');
+		v.seed('Saga/pvbackup/Project data.json', JSON.stringify({ todos: [{ id: 's', text: 'for the series', done: false, createdAt: '2026-11-01' }] }));
+		configureSeriesScope(() => ({ isSeriesMode: true, seriesRegistry: { s: { name: 'Saga', rootPath: 'Saga' } }, bookRegistry: {} }));
+		try {
+			const app = fakeApp(v);
+			const d = dash();
+			expect(await syncProjectMirrors(app, d, projectRoots(app))).toBe(true);
+			expect(d.todos.Saga[0].text).toBe('for the series');
+		} finally {
+			configureSeriesScope(() => ({}));
+		}
+	});
+
+	it('a last to-do the writer removed stays removed', async () => {
+		const v = projectVault();
+		const app = fakeApp(v);
+		const d = dash('last one');
+		await writeProjectMirror(app, ROOT, d);
+		d.todos[ROOT] = [];
+		await writeProjectMirror(app, ROOT, d);
+		expect(await syncProjectMirrors(app, d, [ROOT])).toBe(false);
+		expect(d.todos[ROOT]).toEqual([]);
+	});
+
+	it('scenes that went away never clear the copy that knows their order', async () => {
+		const v = projectVault();
+		const app = fakeApp(v);
+		const d = dash();
+		d.sceneOrder = { [ROOT]: ['Saltmarch/Scenes/B.md', 'Saltmarch/Scenes/A.md'] };
+		await writeProjectMirror(app, ROOT, d);
+		d.sceneOrder[ROOT] = [];
+		await writeProjectMirror(app, ROOT, d);
+		expect(v.files.get(MIRROR)).toContain('Scenes/B.md');
+	});
+
+	it('an empty project never clears a copy it has not read, nor one whose project was taken out of the settings', async () => {
+		const root = 'Never seen';
+		const path = `${root}/pvbackup/Project data.json`;
+		const copy = JSON.stringify({ todos: [{ id: 'b', text: 'keep me', done: false, createdAt: '2026-11-01' }] });
+		const v = projectVault();
+		v.seed(path, copy);
+		const app = fakeApp(v);
+		const d = dash();
+		d.todos[root] = [];
+		await writeProjectMirror(app, root, d);
+		expect(v.files.get(path)).toBe(copy);
+		expect(await syncProjectMirrors(app, d, [root])).toBe(true);
+		delete d.todos[root];
+		await writeProjectMirror(app, root, d);
+		expect(v.files.get(path)).toContain('keep me');
+	});
+
 	// The old hidden copy is the first write ever made — months stale — so it must not stand in for a damaged new one.
 	it('does NOT fall back to the old hidden copy when the new one exists but is damaged', async () => {
 		const v = projectVault();
@@ -159,7 +215,7 @@ describe('scheduleProjectMirror (typing-rate callers)', () => {
 	it('flushProjectMirrors writes pending copies right away (plugin unload)', async () => {
 		const v = projectVault();
 		scheduleProjectMirror(fakeApp(v), ROOT, dash('unsaved'));
-		flushProjectMirrors();
+		void flushProjectMirrors();
 		await jest.advanceTimersByTimeAsync(0);
 		expect(JSON.parse(v.files.get(MIRROR)!).todos[0].text).toBe('unsaved');
 	});

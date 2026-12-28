@@ -320,6 +320,16 @@ describe('membersOfGroups', () => {
 		expect([...membersOfGroups(data, [path('The Guild')])].sort()).toEqual([path('Joss'), path('Mara')].sort());
 	});
 
+	test('a place gathers those who live there', () => {
+		const data = buildGraphData([
+			ent('Mara', { Relationships: 'Lives in: [[Thornvale]]' }),
+			ent('Joss', { Relationships: 'Ally: [[Mara]]' }),
+			{ ...ent('Thornvale', {}, 'settlement'), path: 'Book/Settlements/Thornvale.md' },
+		]);
+		const path = (name: string) => data.nodes.find((n) => n.name === name)!.path;
+		expect([...membersOfGroups(data, [path('Thornvale')])]).toEqual([path('Mara')]);
+	});
+
 	test('an empty group list returns an empty set', () => {
 		const data = buildGraphData([
 			ent('Mara', { Relationships: 'Member Of: [[The Guild]]' }),

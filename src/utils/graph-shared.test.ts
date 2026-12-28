@@ -1,4 +1,4 @@
-import { isTap, TAP_SLOP_PX, truncate, pointerDist, fanOffsets, computeTimelineFit, nodeFamily, nodeShapeOutline, NODE_FAMILIES, NODE_FAMILY_COLOR } from './graph-shared';
+import { canGroupBy, isTap, TAP_SLOP_PX, truncate, pointerDist, fanOffsets, computeTimelineFit, nodeFamily, nodeShapeOutline, NODE_FAMILIES, NODE_FAMILY_COLOR } from './graph-shared';
 import { CODEX_GROUPS } from '../entities/worldbuilding-kinds';
 
 describe('isTap', () => {
@@ -127,6 +127,13 @@ describe('computeTimelineFit', () => {
 		const { scale, offset } = computeTimelineFit([0, 100], 0, PX_PER_DAY, MIN_SCALE, MAX_SCALE, 1);
 		expect(scale).toBe(1);
 		expect(offset).toBe(0);
+	});
+});
+
+describe('canGroupBy', () => {
+	it('offers every group and every place, the old Location included, and nothing else', () => {
+		for (const k of ['faction', 'bloodline', 'government', 'military', 'social-class', 'region', 'settlement', 'zone', 'landmark', 'location']) expect(canGroupBy(k)).toBe(true);
+		for (const k of ['character', 'item', 'event', 'setup', 'my-own-kind']) expect(canGroupBy(k)).toBe(false);
 	});
 });
 

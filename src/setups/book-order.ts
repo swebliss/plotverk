@@ -22,6 +22,26 @@ export interface PlaceLookups {
 	chapterOf(path: string): number | null;
 	/** The grid file with this grid id (to jump to a planned card). */
 	gridPath?(gridId: string): string | null;
+	/**
+	 * Set when the chapters of several books are together (a series' shared
+	 * Codex): the book names in series order. `chapterOf` then answers a number
+	 * that also says which book (see `seriesChapter`), so an earlier book
+	 * always comes before a later one.
+	 */
+	books?: readonly string[];
+}
+
+/** Far more chapters than any book has. */
+const BOOK_STEP = 100000;
+
+/** Chapter `n` of the book at `bookIndex`, as one number that sorts by book first. */
+export function seriesChapter(bookIndex: number, n: number): number {
+	return bookIndex * BOOK_STEP + n;
+}
+
+/** The book and the chapter back out of `seriesChapter`. */
+export function splitSeriesChapter(value: number): { book: number; chapter: number } {
+	return { book: Math.floor(value / BOOK_STEP), chapter: value % BOOK_STEP };
 }
 
 /** 1-based chapter numbers from the book's ordered scene paths. */
@@ -31,6 +51,27 @@ export function chapterNumbers(orderedPaths: readonly string[]): Map<string, num
 		if (!out.has(p)) out.set(p, i + 1);
 	});
 	return out;
+}
+
+/**
+ * The scenes of several books as one running list (a whole series), so "how
+ * many chapters ago" counts straight on from one book into the next. `placeOf`
+ * says which book, and which chapter of it, a running number is.
+ */
+export function joinBooks(books: ReadonlyArray<{ name: string; paths: readonly string[] }>): {
+	orderedPaths: string[]; placeOf: (n: number) => { book: string; chapter: number } | null;
+} {
+	return {
+		orderedPaths: books.flatMap((b) => [...b.paths]),
+		placeOf: (n) => {
+			let left = n;
+			for (const b of books) {
+				if (left >= 1 && left <= b.paths.length) return { book: b.name, chapter: left };
+				left -= b.paths.length;
+			}
+			return null;
+		},
+	};
 }
 
 /** The note a mark points at, if it can be found. */
@@ -44,6 +85,19 @@ export function markNote(mark: SetupMark, lk: PlaceLookups): string | null {
 		if (ch !== null && (!best || ch < best.ch)) best = { path, ch };
 	}
 	return best?.path ?? null;
+}
+
+/**
+ * Is a setup from a series' shared Codex about ONE of its books? Yes when any
+ * place it points at is in that book. A setup with no place yet, or whose
+ * places can no longer be found, counts for every book: never hidden by guess.
+ * `placesOf` gives the files a mark points at (note, grid, event sheet).
+ */
+export function aboutBook(
+	marks: readonly SetupMark[], placesOf: (mark: SetupMark) => readonly string[], inBook: (path: string) => boolean,
+): boolean {
+	const places = marks.flatMap((m) => [...placesOf(m)]);
+	return places.length === 0 || places.some(inBook);
 }
 
 export function markChapter(mark: SetupMark, lk: PlaceLookups): number | null {
@@ -88,6 +142,8 @@ export interface NextPlan {
 	chapter: number | null;
 	/** The card's or event's name as marked. */
 	label: string;
+	/** Book names, when chapters of several books are together (`PlaceLookups.books`). */
+	books?: readonly string[];
 }
 
 export interface SetupSummary {
@@ -103,6 +159,8 @@ export interface SetupSummary {
 	writtenYet: boolean;
 	/** The nearest stage that is planned but not written yet; null once paid off or let go. */
 	nextPlan: NextPlan | null;
+	/** Book names, when chapters of several books are together (`PlaceLookups.books`). */
+	books?: readonly string[];
 }
 
 const minOf = (xs: number[]) => (xs.length ? Math.min(...xs) : null);
@@ -134,6 +192,7 @@ export function summarizeSetup(marks: readonly SetupMark[], state: SetupState, l
 		stageChapter, plantedChapter: planted, lastChapter: maxOf(all), previousStage,
 		writtenYet: written.length > 0,
 		nextPlan: nextPlanOf(marks, state, written.length > 0, lk),
+		...(lk.books ? { books: lk.books } : {}),
 	};
 }
 
@@ -153,7 +212,7 @@ function nextPlanOf(marks: readonly SetupMark[], state: SetupState, writtenYet: 
 			const ch = markChapter(m, lk);
 			if (!best || (ch !== null && (best.ch === null || ch < best.ch))) best = { m, ch };
 		}
-		if (best) return { stage, chapter: best.ch, label: best.m.quote };
+		if (best) return { stage, chapter: best.ch, label: best.m.quote, ...(lk.books ? { books: lk.books } : {}) };
 	}
 	return null;
 }

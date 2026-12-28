@@ -8,11 +8,19 @@
 import { App, TAbstractFile, TFile, TFolder } from 'obsidian';
 import type { MatchableEntity } from './references';
 import type { EntityIndex } from '../entities/entity-index-store';
-import { scopeToBook } from './project-scope';
 import { SETUP_KIND } from '../setups/setup-store';
 
+/**
+ * What an entry is called by while Plotverk runs: its own id, or, for a note
+ * made by hand that has none yet, its path. Only ever kept in memory: anything
+ * that writes a link by id asks `ensureEntityId` first.
+ */
+export function refIdOf(entry: { entityId: string | null; file: TFile }): string {
+    return entry.entityId ?? entry.file.path;
+}
+
 export class ReferenceIndex {
-    /** Entity file path → stable storygrid-id */
+    /** Entity file path → what the entry is called by (see refIdOf) */
     private pathToId = new Map<string, string>();
     /** entityId → MatchableEntity (name + aliases), kept current for scanner / @ suggestor */
     private matchable = new Map<string, MatchableEntity>();
@@ -46,8 +54,7 @@ export class ReferenceIndex {
     /**
      * All currently indexed entities as MatchableEntity records.
      * Feed this to `findMentions()` for on-demand scanning or the @ EditorSuggest.
-     * Only entities that have been stamped with a stable storygrid-id are included;
-     * unstamped legacy files are skipped (stampMissingEntityIds in main.ts fills them in).
+     * A note made by hand in a Codex folder counts from the moment it is there.
      */
     buildMatchableEntities(): MatchableEntity[] {
         return [...this.matchable.values()];
@@ -59,15 +66,10 @@ export class ReferenceIndex {
      * exactly like buildMatchableEntities().
      */
     buildMatchableEntitiesFor(notePath: string): MatchableEntity[] {
-        // Scope first, drop unstamped sheets after, so a sheet without an id yet still finds its own book.
-        const scoped = scopeToBook(
-            this.entityIndex.getAllEntities(),
-            notePath,
-            (e) => ({ path: e.file.path, kind: e.kind }),
-        );
+        const scoped = this.entityIndex.entriesFor(notePath);
         const out: MatchableEntity[] = [];
         for (const e of scoped) {
-            const m = e.entityId ? this.matchable.get(e.entityId) : undefined;
+            const m = this.matchable.get(refIdOf(e));
             if (m) out.push(m);
         }
         return out;
@@ -88,14 +90,11 @@ export class ReferenceIndex {
 
         // Build entity side from the live entity index
         for (const entity of this.entityIndex.getAllEntities()) {
-            if (!entity.entityId) continue;
-            this.pathToId.set(entity.file.path, entity.entityId);
+            const id = refIdOf(entity);
+            this.pathToId.set(entity.file.path, id);
             // A setup's name is a sentence, not a name to find in the prose.
             if (entity.kind === SETUP_KIND) continue;
-            this.matchable.set(
-                entity.entityId,
-                this.makeMatchable(entity.file, entity.entityId, entity.name),
-            );
+            this.matchable.set(id, this.makeMatchable(entity.file, id, entity.name));
         }
 
         // Build mention side from Obsidian's already-resolved link graph
@@ -126,23 +125,17 @@ export class ReferenceIndex {
                 ? fm['storygrid-id']
                 : null;
 
+        // No id yet: a note made by hand in a Codex folder is an entry all the same.
+        const byHand = stampedId ? null : this.entityIndex.infoOf(file);
+        const id = stampedId ?? (byHand ? file.path : null);
         const existingId = this.pathToId.get(file.path);
 
-        if (stampedId) {
-            if (existingId && existingId !== stampedId) {
-                // ID changed — shouldn't happen in practice (IDs are stable), but be safe
-                this.matchable.delete(existingId);
-                this.entityScenes.delete(existingId);
-            }
-            this.pathToId.set(file.path, stampedId);
-            if (fm?.['storygrid-type'] === SETUP_KIND) this.matchable.delete(stampedId);
-            else this.matchable.set(stampedId, this.makeMatchable(file, stampedId, file.basename));
+        if (id) {
+            this.callBy(file.path, existingId, id);
+            if ((byHand?.kind ?? fm?.['storygrid-type']) === SETUP_KIND) this.matchable.delete(id);
+            else this.matchable.set(id, this.makeMatchable(file, id, file.basename));
         } else if (existingId) {
-            // Was an entity, storygrid-id removed or file no longer an entity
-            this.pathToId.delete(file.path);
-            this.matchable.delete(existingId);
-            this.entityScenes.delete(existingId);
-            for (const mentions of this.sceneMentions.values()) mentions.delete(existingId);
+            this.forgetEntry(file.path, existingId);
         }
 
         // Prose links in this file may have changed regardless of entity status
@@ -160,7 +153,18 @@ export class ReferenceIndex {
 
         // Entity file renamed: update pathToId, matchable notePath, and primary name
         const entityId = this.pathToId.get(oldPath);
-        if (entityId) {
+        if (entityId === undefined || entityId === oldPath) {
+            // Made by hand, or not an entry until now: its new folder says what it is.
+            if (entityId) this.pathToId.delete(oldPath);
+            const now = this.entityIndex.infoOf(file);
+            if (now) {
+                const id = refIdOf(now);
+                this.callBy(file.path, entityId, id);
+                if (now.kind !== SETUP_KIND) this.matchable.set(id, this.makeMatchable(file, id, file.basename));
+            } else if (entityId) {
+                this.forgetEntry(oldPath, entityId);
+            }
+        } else {
             this.pathToId.delete(oldPath);
             this.pathToId.set(file.path, entityId);
             const existing = this.matchable.get(entityId);
@@ -203,10 +207,7 @@ export class ReferenceIndex {
 
         const entityId = this.pathToId.get(file.path);
         if (entityId) {
-            this.pathToId.delete(file.path);
-            this.matchable.delete(entityId);
-            this.entityScenes.delete(entityId);
-            for (const mentions of this.sceneMentions.values()) mentions.delete(entityId);
+            this.forgetEntry(file.path, entityId);
             return;
         }
         // Ordinary file deleted: remove its outgoing link entries
@@ -214,6 +215,34 @@ export class ReferenceIndex {
     }
 
     // ─── Internals ────────────────────────────────────────────────────────────────
+
+    /** From now on the entry at `path` is called `id`; the notes that link to it stay known. */
+    private callBy(path: string, before: string | undefined, id: string): void {
+        // Known already (a full rebuild just ran, for a renamed folder): nothing to look up.
+        const known = this.pathToId.get(path) === id;
+        this.pathToId.set(path, id);
+        if (before === id || (before === undefined && known)) return;
+        if (before !== undefined) {
+            this.matchable.delete(before);
+            const notes = [...(this.entityScenes.get(before) ?? [])];
+            this.entityScenes.delete(before);
+            for (const note of notes) {
+                this.sceneMentions.get(note)?.delete(before);
+                this.addLink(note, id);
+            }
+            return;
+        }
+        for (const [note, targets] of Object.entries(this.app.metadataCache.resolvedLinks)) {
+            if (path in targets) this.addLink(note, id);
+        }
+    }
+
+    private forgetEntry(path: string, id: string): void {
+        this.pathToId.delete(path);
+        this.matchable.delete(id);
+        this.entityScenes.delete(id);
+        for (const mentions of this.sceneMentions.values()) mentions.delete(id);
+    }
 
     private makeMatchable(file: TFile, entityId: string, name: string): MatchableEntity {
         return {

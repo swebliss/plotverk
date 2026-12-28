@@ -28,9 +28,13 @@ export function registerEntityLinkInterceptor(plugin: StorygridPlugin): void {
 			if (!activeLeaf) return;
 
 			// Only act inside a known Storygrid project
+			// A series' shared Codex: its folder may hold no grid of its own (Series mode only).
+			const inSeries = plugin.entityIndex.rootFor(file.path);
+			const seriesRoot = inSeries !== null && plugin.entityIndex.scopeFor(inSeries).seriesId !== null ? inSeries : undefined;
 			const projectRoot = findProjects(plugin.app)
 				.map((p) => p.rootPath)
-				.find((root) => file.path.startsWith(root ? root + '/' : ''));
+				.find((root) => file.path.startsWith(root ? root + '/' : ''))
+				?? seriesRoot;
 			if (projectRoot === undefined) return;
 
 			void (async () => {

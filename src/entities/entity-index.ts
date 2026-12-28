@@ -74,16 +74,22 @@ export function listFromIndex(
 	rootPath: string,
 	kind: EntityKind
 ): EntityInfo[] {
+	return listWhere(data, kind, (r) => rootContains(rootPath, r));
+}
+
+/** The entities of `kind` under every project root that `holds` accepts, sorted by name. */
+export function listWhere(
+	data: EntityIndexData,
+	kind: EntityKind,
+	holds: (rootPath: string) => boolean
+): EntityInfo[] {
 	const results: EntityInfo[] = [];
 	for (const [r, byKind] of data) {
-		if (rootContains(rootPath, r)) {
-			const list = byKind.get(kind);
-			if (list) results.push(...list);
-		}
+		if (!holds(r)) continue;
+		const list = byKind.get(kind);
+		if (list) results.push(...list);
 	}
-	if (results.length === 0) return results;
-	results.sort(byName);
-	return results;
+	return results.sort(byName);
 }
 
 /**

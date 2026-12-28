@@ -4,6 +4,7 @@ import { CharacterField, CharacterFieldTemplate, generateId } from '../grid-data
 import { FieldConfig, FieldTint, FIELD_TINTS, defaultValueForType } from '../entities/field-types';
 import {
 	EntityKind,
+	pickableKinds,
 	EntityFieldSpec,
 	getKindSpec,
 	instantiateFields,
@@ -24,7 +25,7 @@ import { aliasOwnersFor } from '../entities/alias-owners';
 import { runSafely } from '../utils/report-error';
 import { freeFieldLabel, makeFieldLabelsUnique } from '../entities/field-labels';
 import { adoptImagesIntoSheetFolder, resolveImageField, saveImageForSheet, SheetImageTarget, targetForSheet } from '../entities/sheet-images';
-import { entityFolderPath, localizedDefaultName } from '../entities/entity-manager';
+import { nameSharedInSeries, newSheetPlace, warnSharedName } from '../entities/entity-manager';
 import { hasUnsavedSheetWork, sheetFormState } from '../entities/sheet-close-guard';
 import { TextPromptModal, ConfirmModal, ChoicePromptModal } from './prompt-modal';
 import { EntityPickerModal } from './entity-picker-modal';
@@ -365,6 +366,11 @@ export class EntitySheetForm {
 	/** True while Save is writing the sheet. */
 	isSaving(): boolean {
 		return this.saving;
+	}
+
+	/** The sheet being edited; null for a new one. */
+	openSheetPath(): string | null {
+		return this.sheetPath;
 	}
 
 	/** The sheet was renamed or moved elsewhere: pictures added from now on go with it. */
@@ -1086,11 +1092,8 @@ export class EntitySheetForm {
 			if (sheet instanceof TFile) return targetForSheet(this.app, sheet);
 		}
 		if (this.projectRoot === null) return null;
-		const folder = entityFolderPath(this.projectRoot, this.kind);
-		const safe = this.name.trim().replace(/[\\/:*?"<>|#^[\]]/g, '-') || localizedDefaultName(this.kind);
-		let sheetName = safe;
-		for (let n = 2; this.app.vault.getAbstractFileByPath(`${folder}/${sheetName}.md`); n++) sheetName = `${safe} ${n}`;
-		return { projectRoot: this.projectRoot, kind: this.kind, sheetName, sourcePath: `${folder}/${sheetName}.md` };
+		const { root, sheetName, path } = newSheetPlace(this.app, this.projectRoot, this.kind, this.name);
+		return { projectRoot: root, kind: this.kind, sheetName, sourcePath: path };
 	}
 
 	/** Every picture this editor imports (portrait, image fields, drops) comes through here. */
@@ -1691,10 +1694,12 @@ export class EntitySheetForm {
 				previewEl.toggleClass('is-hidden', !other);
 				if (!other) return;
 				const m = resolve(other);
+				const own = savedName();
+				const twin = m.shared ? other : !m.self && m.word && nameSharedInSeries(this.app, this.projectRoot, own) ? own : null;
 				previewEl.createSpan({ cls: 'sg-sheet-rel-add-preview-arrow', text: '→' });
 				previewEl.createSpan({
 					cls: 'sg-sheet-rel-add-preview-text',
-					text: mirrorPreviewText(other, savedName(), m.word, getLocale(), m.self ? 'self' : m.file ? 'oneWay' : 'noSheet', { isCharacter }),
+					text: twin !== null ? t('rel.preview.shared', { name: twin }) : mirrorPreviewText(other, own, m.word, getLocale(), m.self ? 'self' : m.file ? 'oneWay' : 'noSheet', { isCharacter }),
 				});
 			};
 
@@ -1719,10 +1724,8 @@ export class EntitySheetForm {
 						});
 						if (other) pickBtn.setAttr('aria-label', t('rel.add.change'));
 						pickBtn.addEventListener('click', () => {
-							const RELATION_KINDS: EntityKind[] = [
-								'character', 'location', 'faction', 'system', 'item', 'research',
-							];
-							new EntityPickerModal(this.app, this.projectRoot!, RELATION_KINDS, (file: TFile) => {
+							new EntityPickerModal(this.app, this.projectRoot!, pickableKinds(), (file: TFile) => {
+								warnSharedName(this.app, this.projectRoot, file);
 								setPending(file.basename, true);
 								renderAdder();
 							}).open();

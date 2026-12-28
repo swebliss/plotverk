@@ -1,4 +1,6 @@
 import { cleanTextChanges, TextChangeRecord } from './text-changes';
+import { cleanGathers, GatherRecord } from './gather-records';
+import { cleanGridMoves, GridMoveRecord } from './grid-moves';
 import { App, TFile, TFolder } from 'obsidian';
 import { DashboardSettings, ProjectGoals, TodoItem, StreakData } from '../grid-data';
 import { buildTreeFromFlatOrder } from './scene-tree';
@@ -42,6 +44,10 @@ export interface ProjectDataSlice {
 	quietLeftOut?: string[];
 	/** Text changes (alias renames followed into the links) with their Undo / Redo state. */
 	textChanges?: TextChangeRecord[];
+	/** Plot Grid group moves with their Undo / Redo state. */
+	gridMoves?: GridMoveRecord[];
+	/** A series folder: sheets gathered from its books, with their Undo state. */
+	gathers?: GatherRecord[];
 	/** Only in the copy on disk: the folder it was written for. Absent in copies written by older versions. */
 	projectRoot?: string;
 }
@@ -61,7 +67,8 @@ function isEmptySlice(slice: ProjectDataSlice): boolean {
 	const none = (o: object | undefined): boolean => !o || Object.keys(o).length === 0;
 	return none(slice.goals) && !slice.todos?.length && none(slice.typedWords)
 		&& none(slice.streaks) && none(slice.celebratedGoals) && none(slice.skippedWords)
-		&& !slice.sceneOrder?.length && !slice.sceneTree?.length && !slice.quietLeftOut?.length && !slice.textChanges?.length;
+		&& !slice.sceneOrder?.length && !slice.sceneTree?.length && !slice.quietLeftOut?.length && !slice.textChanges?.length
+		&& !slice.gridMoves?.length && !slice.gathers?.length;
 }
 
 export function extractProjectSlice(dash: DashboardSettings, projectRoot: string): ProjectDataSlice {
@@ -76,6 +83,8 @@ export function extractProjectSlice(dash: DashboardSettings, projectRoot: string
 		sceneTree: dash.sceneTree?.[projectRoot],
 		quietLeftOut: dash.quietLeftOut?.[projectRoot],
 		textChanges: dash.textChanges?.[projectRoot],
+		gridMoves: dash.gridMoves?.[projectRoot],
+		gathers: dash.gathers?.[projectRoot],
 	};
 }
 
@@ -120,9 +129,21 @@ export async function writeProjectMirror(app: App, projectRoot: string, dash: Da
 	await writeMirrorNow(app, projectRoot, dash);
 }
 
+/**
+ * Projects that had data while Plotverk was running. Only for these does "nothing
+ * left" mean the writer cleared it, so the copy is cleared too and the last to-do
+ * does not come back at the next start. Anywhere else an empty project may just
+ * have lost its settings, or still be waiting for them to sync: its copy stays.
+ * True = the last data held an order of scenes. That empties by itself when the
+ * scene files go, and they can come back: such a copy is never cleared.
+ */
+const hadData = new Map<string, boolean>();
+
 async function writeMirrorNow(app: App, projectRoot: string, dash: DashboardSettings): Promise<void> {
 	const slice = extractProjectSlice(dash, projectRoot);
-	if (isEmptySlice(slice)) return;
+	if (!isEmptySlice(slice)) hadData.set(projectRoot, !!slice.sceneOrder?.length || !!slice.sceneTree?.length);
+	// All gone, not even an empty list: the project itself was taken out of the settings.
+	else if (hadData.get(projectRoot) !== false || Object.values(slice).every((v) => v === undefined)) return;
 	const rootExists = (): boolean => projectRoot === '' || app.vault.getAbstractFileByPath(projectRoot) instanceof TFolder;
 	if (!rootExists()) return;
 	// Queued now, in call order (so the last call's data is the one that lands); the folder is checked again just before creating anything.
@@ -193,6 +214,13 @@ const pendingMirrors = new Map<string, { timer: number; app: App; dash: Dashboar
  */
 export function scheduleProjectMirror(app: App, projectRoot: string, dash: DashboardSettings): void {
 	const pending = pendingMirrors.get(projectRoot);
+	// The writer just cleared the last of it: at once, or closing Obsidian now would bring it back at the next start.
+	if (isEmptySlice(extractProjectSlice(dash, projectRoot))) {
+		if (pending) window.clearTimeout(pending.timer);
+		pendingMirrors.delete(projectRoot);
+		void writeProjectMirror(app, projectRoot, dash);
+		return;
+	}
 	if (pending) {
 		pending.dash = dash;
 		return;
@@ -208,13 +236,15 @@ export function scheduleProjectMirror(app: App, projectRoot: string, dash: Dashb
 	pendingMirrors.set(projectRoot, entry);
 }
 
-/** Write every scheduled mirror now (plugin unload). */
-export function flushProjectMirrors(): void {
+/** Write every scheduled mirror now (Obsidian quits, or the plugin unloads). */
+export async function flushProjectMirrors(): Promise<void> {
+	const writes: Array<Promise<void>> = [];
 	for (const [root, entry] of pendingMirrors) {
 		window.clearTimeout(entry.timer);
-		void writeProjectMirror(entry.app, root, entry.dash);
+		writes.push(writeProjectMirror(entry.app, root, entry.dash));
 	}
 	pendingMirrors.clear();
+	await Promise.all(writes);
 }
 
 /**
@@ -310,6 +340,8 @@ export async function syncProjectMirrors(
 				(dash.quietLeftOut ??= {})[root] = recovered.quietLeftOut.filter((p): p is string => typeof p === 'string');
 			}
 			if (Array.isArray(recovered.textChanges)) (dash.textChanges ??= {})[root] = cleanTextChanges(recovered.textChanges);
+			if (Array.isArray(recovered.gridMoves)) (dash.gridMoves ??= {})[root] = cleanGridMoves(recovered.gridMoves);
+			if (Array.isArray(recovered.gathers)) (dash.gathers ??= {})[root] = cleanGathers(recovered.gathers);
 			settingsChanged = true;
 			// The copy now says the folder it really is in, so it is never taken for a moved project later.
 			await writeMirrorNow(app, root, dash);

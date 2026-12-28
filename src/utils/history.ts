@@ -1,5 +1,7 @@
 import { TodoItem, SprintRecord } from '../grid-data';
 import type { TextChangeRecord } from './text-changes';
+import type { GatherRecord } from './gather-records';
+import type { GridMoveRecord } from './grid-moves';
 
 // ── Event types ───────────────────────────────────────────────────────────────
 
@@ -35,7 +37,19 @@ export interface TextChangeEvent {
 	record: TextChangeRecord;
 }
 
-export type HistoryEvent = TaskDoneEvent | WordsEvent | SprintEvent | EntityCreatedEvent | TextChangeEvent;
+/** Several Plot Grid cards moved together; the row offers Undo / Redo. */
+export interface GridMoveEvent {
+	type: 'grid-move';
+	record: GridMoveRecord;
+}
+
+/** Sheets gathered from the books into the series Codex; the row offers Undo. */
+export interface GatherEvent {
+	type: 'gather';
+	record: GatherRecord;
+}
+
+export type HistoryEvent = TaskDoneEvent | WordsEvent | SprintEvent | EntityCreatedEvent | TextChangeEvent | GridMoveEvent | GatherEvent;
 
 // ── Input / output shapes ─────────────────────────────────────────────────────
 
@@ -62,6 +76,10 @@ export interface BuildHistoryOpts {
 	entityCreations: EntityCreationRecord[];
 	/** Text changes for this project (alias renames followed into the links). */
 	textChanges?: TextChangeRecord[];
+	/** Plot Grid group moves for this project. */
+	gridMoves?: GridMoveRecord[];
+	/** Sheets gathered into this series' Codex. */
+	gathers?: GatherRecord[];
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -117,6 +135,14 @@ export function buildHistory(opts: BuildHistoryOpts): DayBucket[] {
 
 	for (const record of opts.textChanges ?? []) {
 		if (record && typeof record.at === 'string') add(isoToLocalDay(record.at), { type: 'text-change', record });
+	}
+
+	for (const record of opts.gridMoves ?? []) {
+		if (record && typeof record.at === 'string') add(isoToLocalDay(record.at), { type: 'grid-move', record });
+	}
+
+	for (const record of opts.gathers ?? []) {
+		if (record && typeof record.at === 'string') add(isoToLocalDay(record.at), { type: 'gather', record });
 	}
 
 	const days = [...map.keys()].sort((a, b) => b.localeCompare(a));

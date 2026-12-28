@@ -7,7 +7,7 @@ import { setPhosphorIcon } from '../utils/icons';
 import { runSafely } from '../utils/report-error';
 import { SetupIndex } from './setup-index';
 import { PlaceLookups, markChapter, realizedHere, summarizeSetup } from './book-order';
-import { STAGE_ICON, STAGE_ICON_WRITTEN, planLine, renderStage, stageLine, stageWord } from './stage';
+import { STAGE_ICON, STAGE_ICON_WRITTEN, chapterWord, planLine, renderStage, stageLine, stageWord } from './stage';
 import { SetupMark, encodeTarget, isPlanned } from './setup-marks';
 import {
 	SETUP_KIND, addLinkedId, ensureEntityId, entityById, readSetup, removeLinkedId, removeSetupMark, setLetGo,
@@ -17,8 +17,12 @@ export interface SetupSheetHost {
 	app: App;
 	component: Component;
 	setupIndex: SetupIndex;
-	/** Every Codex entry the project can see. */
+	/** Every Codex entry there is: finds what is linked already, wherever it lives. */
 	entities: () => EntityInfo[];
+	/** What "Link to Codex" offers: the entries of the setup's own book or series. */
+	linkable: () => EntityInfo[];
+	/** Where an entry lives, for entries that share a name (the series, or its book). */
+	placeOf?: (e: EntityInfo) => string | undefined;
 	/** Open another Codex sheet in this Codex view. */
 	openEntity: (file: TFile) => void;
 	/** Open the sheet editor (Edit). */
@@ -46,7 +50,7 @@ function resolvePlace(host: SetupSheetHost, mark: SetupMark): ResolvedPlace {
 		if (!place || !(file instanceof TFile)) return { label: t('setups.sheet.placeGone'), gone: true };
 		const chapter = host.lookups ? markChapter(mark, host.lookups) : null;
 		return {
-			label: chapter !== null ? t('setups.place.chapter', { n: chapter }) : file.basename,
+			label: chapter !== null ? chapterWord(chapter, false, host.lookups?.books) : file.basename,
 			gone: false,
 			// A block link scrolls straight to the marked paragraph.
 			open: () => void host.app.workspace.openLinkText(`${file.path}#^${target.anchor}`, '', false),
@@ -68,7 +72,7 @@ function resolvePlace(host: SetupSheetHost, mark: SetupMark): ResolvedPlace {
 }
 
 class LinkPickModal extends FuzzySuggestModal<EntityInfo> {
-	constructor(app: App, private items: EntityInfo[], private onPick: (e: EntityInfo) => void) {
+	constructor(app: App, private items: EntityInfo[], private placeOf: SetupSheetHost['placeOf'], private onPick: (e: EntityInfo) => void) {
 		super(app);
 		this.setPlaceholder(t('setups.picker.placeholder'));
 	}
@@ -76,7 +80,7 @@ class LinkPickModal extends FuzzySuggestModal<EntityInfo> {
 		return this.items;
 	}
 	getItemText(e: EntityInfo): string {
-		return `${e.name} (${getKindSpec(e.kind).singular})`;
+		return `${e.name} (${[getKindSpec(e.kind).singular, this.placeOf?.(e)].filter(Boolean).join(', ')})`;
 	}
 	onChooseItem(e: EntityInfo): void {
 		this.onPick(e);
@@ -86,8 +90,8 @@ class LinkPickModal extends FuzzySuggestModal<EntityInfo> {
 /** Open the "Link to Codex" picker for a setup sheet. */
 export function pickLinkForSetup(host: SetupSheetHost, file: TFile): void {
 	const linked = new Set(readSetup(host.app, file).linkedIds);
-	const items = host.entities().filter((e) => e.kind !== SETUP_KIND && e.file.path !== file.path && !(e.entityId && linked.has(e.entityId)));
-	new LinkPickModal(host.app, items, (e) => {
+	const items = host.linkable().filter((e) => e.kind !== SETUP_KIND && e.file.path !== file.path && !(e.entityId && linked.has(e.entityId)));
+	new LinkPickModal(host.app, items, host.placeOf, (e) => {
 		runSafely((async () => {
 			const id = await ensureEntityId(host.app, e.file);
 			await addLinkedId(host.app, file, id);
@@ -128,7 +132,7 @@ export async function renderSetupSheet(
 			stageRow.addClass('is-planned');
 			word?.setText(planLine(plan));
 		} else {
-			word?.setText(stageLine(info.state, summary.stageChapter));
+			word?.setText(stageLine(info.state, summary.stageChapter, false, summary.books));
 			if (plan) stageRow.createSpan({ cls: 'sg-setup-sheet-plan', text: planLine(plan) });
 		}
 	}
@@ -232,7 +236,7 @@ export async function renderSetupSheet(
 			if (plan && !place.gone) {
 				// "Payoff planned for Chapter 12" — or for the card / event itself when it has no chapter.
 				const chapter = host.lookups ? markChapter(mark, host.lookups) : null;
-				words.appendText(planLine({ stage: mark.stage, chapter, label: place.label }));
+				words.appendText(planLine({ stage: mark.stage, chapter, label: place.label, books: host.lookups?.books }));
 				if (host.lookups && realizedHere(mark, info.marks, host.lookups)) {
 					// The plan is on the page: the filled icon, as on the grid card and in its editor.
 					row.addClass('is-written');

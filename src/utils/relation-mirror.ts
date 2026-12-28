@@ -206,6 +206,8 @@ export interface MirrorContext {
 	 * ("Aunt: [[Ilse]]" on Mara's sheet writes Mara's word on Ilse's: Niece).
 	 */
 	ownerGender?: MirrorGender;
+	/** The line is being taken off: answer with the word an earlier version wrote, so that one goes too. */
+	takingOff?: boolean;
 }
 
 /**
@@ -242,6 +244,10 @@ export function mirrorWord(label: string, ctx: MirrorContext): string | null {
 		const one = singularIn(l, rt.labels) ?? l; // "Members" → one person is a "Member"
 		return groupRoleOf(one) ? capitalize(one === l ? label.trim() : one) : null;
 	}
+	// A rank word between a person and anything else (a town, a kind of the
+	// writer's own) can't be turned around: "Member: [[Clan Vance]]" on Ann must
+	// never make Ann the clan's leader.
+	if (!ctx.takingOff && (ctx.ownerKind === 'character') !== (ctx.targetKind === 'character') && (cat === 'superior' || cat === 'subordinate')) return null;
 
 	// 3. The table of opposites.
 	const group = GROUP_BY_WORD.get(l);

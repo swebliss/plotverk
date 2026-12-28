@@ -23,9 +23,11 @@ function vault(names: string[], opts: { renameFails?: boolean } = {}) {
 		vault: {
 			getAbstractFileByPath: (p: string) => byPath.get(p) ?? null,
 			getRoot: () => folder,
+			getFiles: () => [...content.keys()],
 			read: async (f: TFile) => content.get(f) ?? '',
 			process: async (f: TFile, fn: (c: string) => string) => { content.set(f, fn(content.get(f) ?? '')); },
 		},
+		metadataCache: { getFileCache: () => ({ frontmatter: { 'storygrid-type': 'character' } }) },
 		fileManager: {
 			renameFile: async (f: TFile, to: string) => {
 				if (opts.renameFails) throw new Error('disk said no');

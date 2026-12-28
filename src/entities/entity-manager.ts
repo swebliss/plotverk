@@ -1,4 +1,4 @@
-import { App, TFile, TFolder } from 'obsidian';
+import { App, Notice, TFile } from 'obsidian';
 import { CharacterField, StorygridSettings } from '../grid-data';
 import { EntityKind, getKindSpec, hasKind, getCodexKindOrder } from './entity-kinds';
 import { t, hasKey } from '../i18n';
@@ -6,6 +6,10 @@ import { createEntitySheet } from './entity-write';
 import { parseParentRef } from './entity-tree';
 import { PLOTVERK_INTERNAL_KEYS } from './field-types';
 import { assignRoot, type IndexedEntity } from './entity-index';
+import {
+	CodexScope, codexScopeAround, codexScopeFor, liveSeriesSettings, newSheetRoot, placeOfSheet, repeatedNames, scopeHoldsPath, seriesFolders, staysWithBook,
+	bookHolds,
+} from './series-scope';
 
 export { buildEntityDocument } from './entity-doc';
 
@@ -43,6 +47,15 @@ export interface EntityInfo {
 export function projectRootFromGridPath(gridFilePath: string): string {
 	const idx = gridFilePath.lastIndexOf('/');
 	return idx === -1 ? '' : gridFilePath.slice(0, idx);
+}
+
+/** Every project folder: the folders holding a `.storygrid`, plus the series folders (a shared Codex may have no grid of its own). */
+export function projectRoots(app: App): string[] {
+	const roots = new Set<string>(seriesFolders(liveSeriesSettings()));
+	for (const file of app.vault.getFiles()) {
+		if (file.extension === 'storygrid') roots.add(projectRootFromGridPath(file.path));
+	}
+	return [...roots];
 }
 
 /** Find every story project in the vault, grouped by project root folder. */
@@ -160,12 +173,20 @@ export function entityFolderPath(projectRoot: string, kind: EntityKind): string 
 	return projectRoot ? `${projectRoot}/${rel}` : rel;
 }
 
+/** Create a folder and any missing folder above it. */
+export async function ensureFolderPath(app: App, folder: string): Promise<void> {
+	let path = '';
+	for (const part of folder.split('/').filter(Boolean)) {
+		path = path ? `${path}/${part}` : part;
+		if (app.vault.getAbstractFileByPath(path)) continue;
+		await app.vault.createFolder(path);
+	}
+}
+
 /**
- * Folder where a sheet of `kind` created FROM a grid belongs: the grid's own
- * project, worked out from the grid's path alone. Nothing global is consulted —
- * an earlier version preferred "the project most recently created", so a card
- * in an older book put its new character into the newest book's Characters
- * folder.
+ * The folder of `kind` in the grid's OWN project, worked out from the grid's
+ * path alone (never "the project most recently created"). For scenes; world
+ * sheets of a book in a series go to the series: see `newSheetPlace`.
  */
 export function entityFolderForGrid(gridFilePath: string | null, kind: EntityKind): string {
 	return entityFolderPath(gridFilePath ? projectRootFromGridPath(gridFilePath) : '', kind);
@@ -175,13 +196,35 @@ export function entityFolderForGrid(gridFilePath: string | null, kind: EntityKin
 
 const FACT_LIMIT = 3;
 
+/**
+ * The kind whose Codex folder holds a note that does not say itself what it is:
+ * directly, or in folders the writer made inside it (Codex/Characters/Villains).
+ * `root` is the project folder the Codex folder belongs to; null looks in any
+ * project's. Scenes are not Codex folders: they are never found here.
+ */
+export function kindOfCodexFolder(path: string, root: string | null, kinds: readonly EntityKind[] = getCodexKindOrder()): EntityKind | null {
+	const dir = `/${path.slice(0, path.lastIndexOf('/') + 1)}`;
+	if (!dir.includes(`/${CODEX_FOLDER}/`)) return null;
+	let found: EntityKind | null = null;
+	let foundAt = -1;
+	for (const kind of kinds) {
+		if (kind === 'scene') continue;
+		const at = root === null
+			? dir.lastIndexOf(`/${entityFolderPath('', kind)}/`)
+			: dir.startsWith(`/${entityFolderPath(root, kind)}/`) ? 0 : -1;
+		// The innermost folder decides; of two kinds with one folder, the first in the list.
+		if (at > foundAt) { found = kind; foundAt = at; }
+	}
+	return found;
+}
+
 function kindFromFrontmatter(value: unknown): EntityKind | null {
 	return typeof value === 'string' && hasKind(value) ? (value) : null;
 }
 
 /**
  * List all entities of a kind inside a project. An entity is any markdown file
- * that either lives in the kind's folder or carries `storygrid-type: <kind>`
+ * that either lives in the kind's folder (or a folder inside it) or carries `storygrid-type: <kind>`
  * frontmatter anywhere under the project root.
  *
  * This is the unindexed fallback (one full markdown scan per call). Hot callers
@@ -196,7 +239,7 @@ export function listEntities(app: App, projectRoot: string, kind: EntityKind): E
 		if (projectRoot && !file.path.startsWith(prefix)) continue;
 		const cache = app.metadataCache.getFileCache(file);
 		const fmKind = kindFromFrontmatter(cache?.frontmatter?.['storygrid-type']);
-		const inFolder = file.parent?.path === folder;
+		const inFolder = file.parent?.path === folder || kindOfCodexFolder(file.path, projectRoot, [kind]) !== null;
 		// Frontmatter wins; untyped files count if they sit in the kind's folder
 		if (fmKind ? fmKind !== kind : !inFolder) continue;
 
@@ -204,6 +247,95 @@ export function listEntities(app: App, projectRoot: string, kind: EntityKind): E
 	}
 
 	return results.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * The sheets of a kind a book can use, for pickers: the whole series' shared
+ * Codex for a book in a series (the series folder and every book of it), else
+ * the project's own. Scenes stay per book, so a picker never fills with the
+ * chapters of other books.
+ */
+export function listSharedEntities(app: App, projectRoot: string, kind: EntityKind): EntityInfo[] {
+	return listSharedEntitiesOf(app, projectRoot, [kind]);
+}
+
+/** The same for many kinds at once, each sheet once: a picker over the whole Codex goes through the vault one time, not once per kind. */
+export function listSharedEntitiesOf(app: App, projectRoot: string, kinds: readonly EntityKind[]): EntityInfo[] {
+	const results: EntityInfo[] = [];
+	if (kinds.includes('scene')) {
+		const ownNote = bookHolds(projectRoot, liveSeriesSettings());
+		results.push(...listEntities(app, projectRoot, 'scene').filter((e) => ownNote(e.file.path)));
+	}
+	const wanted = new Set(kinds.filter((k) => k !== 'scene'));
+	if (wanted.size > 0) {
+		const scope = codexScopeFor(projectRoot, liveSeriesSettings());
+		const roots = scope.seriesId === null ? [] : projectRoots(app);
+		const prefix = projectRoot ? `${projectRoot}/` : '';
+		const wantedKinds = [...wanted];
+		for (const file of app.vault.getMarkdownFiles()) {
+			let root: string | null = projectRoot;
+			if (scope.seriesId === null) {
+				if (!file.path.startsWith(prefix)) continue;
+			} else {
+				if (!scopeHoldsPath(scope, file.path, roots)) continue;
+				root = assignRoot(file.path, roots);
+				if (root === null) continue;
+			}
+			const cache = app.metadataCache.getFileCache(file);
+			const fmKind = kindFromFrontmatter(cache?.frontmatter?.['storygrid-type']);
+			const kind = fmKind ? (wanted.has(fmKind) ? fmKind : null) : kindOfCodexFolder(file.path, root, wantedKinds);
+			if (kind !== null) results.push(buildEntityInfo(app, file, kind, cache));
+		}
+	}
+	return results.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * The small "where it lives" label for sheets in a list that share a name: the
+ * series, or the book's own name. Empty for every sheet whose name is unique,
+ * and outside a series.
+ */
+export function sheetPlaceLabels(app: App, projectRoot: string, entries: readonly Pick<EntityInfo, 'name' | 'file'>[]): Map<string, string> {
+	const out = new Map<string, string>();
+	const twice = repeatedNames(entries.map((e) => e.name));
+	if (twice.size === 0) return out;
+	const roots = projectRoots(app);
+	const scope: CodexScope = codexScopeAround(projectRoot, roots, liveSeriesSettings());
+	if (scope.seriesId === null) return out;
+	for (const e of entries) {
+		if (!twice.has(e.name.toLowerCase())) continue;
+		const place = placeOfSheet(scope, e.file.path, roots);
+		out.set(e.file.path, place.in === 'series' ? t('series.place.series') : place.name);
+	}
+	return out;
+}
+
+/**
+ * Does this file name belong to sheets in more than one place of a series (the
+ * series folder and a book, or two books)? A link by name alone, as
+ * relationships and event people are stored, can then open the wrong one.
+ * Always false outside a series.
+ */
+export function nameSharedInSeries(app: App, projectRoot: string | null | undefined, basename: string): boolean {
+	if (projectRoot === null || projectRoot === undefined) return false;
+	const roots = projectRoots(app);
+	const scope = codexScopeAround(projectRoot, roots, liveSeriesSettings());
+	if (scope.seriesId === null) return false;
+	const wanted = basename.toLowerCase();
+	const places = new Set<string | null>();
+	for (const f of app.vault.getMarkdownFiles()) {
+		if (f.basename.toLowerCase() !== wanted || !scopeHoldsPath(scope, f.path, roots)) continue;
+		// Its own word first, also one the registry does not know; then the Codex folder a note made by hand sits in.
+		const kind: unknown = app.metadataCache.getFileCache(f)?.frontmatter?.['storygrid-type'] || kindInProject(app, f, roots);
+		// A chapter called "Erik" is no second Erik: only sheets the whole series shares count.
+		if (typeof kind === 'string' && kind && !staysWithBook(kind)) places.add(assignRoot(f.path, roots));
+	}
+	return places.size > 1;
+}
+
+/** Say so when a picked entry's name is not its own: the link is stored by name. */
+export function warnSharedName(app: App, projectRoot: string | null | undefined, file: TFile): void {
+	if (nameSharedInSeries(app, projectRoot, file.basename)) new Notice(t('series.notice.sharedNamePick', { name: file.basename }), 10000);
 }
 
 /**
@@ -219,12 +351,7 @@ function detectKind(
 ): EntityKind | null {
 	const fmKind = kindFromFrontmatter(cache?.frontmatter?.['storygrid-type']);
 	if (fmKind) return fmKind;
-	const parentPath = file.parent?.path;
-	if (parentPath == null) return null;
-	for (const kind of getCodexKindOrder()) {
-		if (entityFolderPath(root, kind) === parentPath) return kind;
-	}
-	return null;
+	return kindOfCodexFolder(file.path, root);
 }
 
 /**
@@ -235,13 +362,19 @@ function detectKind(
 export function kindForFile(app: App, file: TFile): EntityKind | null {
 	const fmKind = kindFromFrontmatter(app.metadataCache.getFileCache(file)?.frontmatter?.['storygrid-type']);
 	if (fmKind) return fmKind;
-	const parent = file.parent?.path;
-	if (!parent) return null;
-	for (const kind of getCodexKindOrder()) {
-		const folder = entityFolderPath('', kind);
-		if (parent === folder || parent.endsWith(`/${folder}`)) return kind;
-	}
-	return null;
+	return kindOfCodexFolder(file.path, null);
+}
+
+/**
+ * The same, but only a project's own Codex folder counts: a note in an old copy
+ * (`Novel/Old draft/Codex/…`) is in no Codex, so nothing is drawn from it or
+ * written into it. `roots` = every known project folder, when the caller has them.
+ */
+export function kindInProject(app: App, file: TFile, roots?: readonly string[]): EntityKind | null {
+	const fmKind = kindFromFrontmatter(app.metadataCache.getFileCache(file)?.frontmatter?.['storygrid-type']);
+	if (fmKind || !`/${file.path}`.includes(`/${CODEX_FOLDER}/`)) return fmKind;
+	const root = assignRoot(file.path, roots ?? projectRoots(app));
+	return root === null ? null : kindOfCodexFolder(file.path, root);
 }
 
 /**
@@ -311,10 +444,6 @@ function prettifyKey(key: string): string {
 // ─── Entity document creation ────────────────────────────────────────────────
 
 /**
- * Create the entity document on disk (creating the folder if needed, and
- * de-duplicating the file name with a numeric suffix on collision).
- */
-/**
  * The filename a blank-named entity of this kind gets.
  *
  * The kind registry is deliberately Obsidian-free and its `defaultName` is English. This
@@ -328,6 +457,41 @@ export function localizedDefaultName(kind: EntityKind): string {
 	return hasKey(key) ? t(key) : getKindSpec(kind).defaultName;
 }
 
+/**
+ * The sheets of `kind` elsewhere in the series that already carry this file
+ * name. In one shared Codex two characters called Sarah would make `[[Sarah]]`
+ * point at either, whichever folder each was saved in. Always empty outside a
+ * series, and for scenes, events and research, which belong to their own book.
+ */
+export function sameNameInSeries(app: App, projectRoot: string, kind: EntityKind, sheetName: string): TFile[] {
+	if (staysWithBook(kind) || codexScopeFor(projectRoot, liveSeriesSettings()).seriesId === null) return [];
+	const wanted = sheetName.toLowerCase();
+	return listSharedEntities(app, projectRoot, kind).map((e) => e.file).filter((f) => f.basename.toLowerCase() === wanted);
+}
+
+/**
+ * Where a new sheet will be saved, and under which file name: the series'
+ * shared Codex for a character, place or other world sheet of a book in a
+ * series, the book's own folder for the rest; "Name", else "Name 2", "Name 3".
+ * The sheet editor asks the same question to place pictures before the save.
+ */
+export function newSheetPlace(
+	app: App, projectRoot: string, kind: EntityKind, name: string,
+): { root: string; folder: string; sheetName: string; path: string } {
+	const root = newSheetRoot(projectRoot, kind, liveSeriesSettings());
+	const folder = entityFolderPath(root, kind);
+	const safeName = name.trim().replace(/[\\/:*?"<>|#^[\]]/g, '-') || localizedDefaultName(kind);
+	const taken = (n: string) => !!app.vault.getAbstractFileByPath(`${folder}/${n}.md`)
+		|| sameNameInSeries(app, projectRoot, kind, n).length > 0;
+	let sheetName = safeName;
+	for (let n = 2; taken(sheetName); n++) sheetName = `${safeName} ${n}`;
+	return { root, folder, sheetName, path: `${folder}/${sheetName}.md` };
+}
+
+/**
+ * Create the entity document on disk: in the place `newSheetPlace` gives,
+ * creating the folder if needed. The one way every screen makes a sheet.
+ */
 export async function createEntityFile(
 	app: App,
 	projectRoot: string,
@@ -337,19 +501,7 @@ export async function createEntityFile(
 	aliases?: string[],
 	cleanSlate?: boolean
 ): Promise<TFile> {
-	const folder = entityFolderPath(projectRoot, kind);
-	const safeName = name.trim().replace(/[\\/:*?"<>|#^[\]]/g, '-') || localizedDefaultName(kind);
-
-	if (!(app.vault.getAbstractFileByPath(folder) instanceof TFolder)) {
-		await app.vault.createFolder(folder);
-	}
-
-	let filePath = `${folder}/${safeName}.md`;
-	let counter = 2;
-	while (app.vault.getAbstractFileByPath(filePath)) {
-		filePath = `${folder}/${safeName} ${counter}.md`;
-		counter++;
-	}
-
-	return createEntitySheet(app, filePath, kind, name, fields, { aliases, cleanSlate });
+	const { folder, path } = newSheetPlace(app, projectRoot, kind, name);
+	await ensureFolderPath(app, folder);
+	return createEntitySheet(app, path, kind, name, fields, { aliases, cleanSlate });
 }

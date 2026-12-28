@@ -46,6 +46,12 @@ export function nodeFamily(kind: string): NodeFamily {
 	return RETIRED_KIND_FAMILY.get(kind) ?? 'other';
 }
 
+/** What the map's "Groups" view can group by: every kind of group and every kind of place. */
+export function canGroupBy(kind: string): boolean {
+	const family = nodeFamily(kind);
+	return family === 'group' || family === 'place';
+}
+
 /** Theme colour per family (CSS value). The variables are set on .sg-rg-root in
  *  styles.css from Obsidian's own --color-* theme colours. */
 export const NODE_FAMILY_COLOR: Record<NodeFamily, string> = {

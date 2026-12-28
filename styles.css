@@ -2113,6 +2113,52 @@ body.sg-body-row-resize {
 	will-change: left, top;
 }
 
+/* Several selected cards dragged together: how many travel with the ghost.
+   Inside the card's corner (the card clips what sticks out); theme accent. */
+:is(.sg-drag-ghost, .sg-touch-ghost) .sg-drag-ghost-count {
+	position: absolute;
+	top: 6px;
+	right: 6px;
+	z-index: 2;
+	min-width: 22px;
+	height: 22px;
+	padding: 0 6px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: 4px;
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+	font-size: var(--font-ui-small);
+	font-weight: var(--font-semibold);
+	line-height: 1;
+	box-shadow: var(--sg-shadow-md);
+}
+
+/* Phones, while picking several cards: "3 cards selected · Done" under the grid,
+   in the grid's own column. Its bottom padding grows by the measured lift so the
+   words and Done sit above Obsidian's floating toolbar and the home bar. */
+.sg-select-bar {
+	flex: 0 0 auto;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	/* --sg-select-bar-lift: measured in grid-view.ts (liftSelectionBar) — Obsidian's floating
+	   mobile toolbar and the iPhone home bar cover the bottom of the view. */
+	padding: 6px 8px calc(6px + var(--sg-select-bar-lift, 0px)) 16px;
+	border-top: 1px solid var(--background-modifier-border);
+	background: var(--background-primary);
+	color: var(--text-normal);
+	font-size: var(--font-ui-medium);
+}
+
+.sg-select-bar .sg-select-bar-done {
+	min-width: 64px;
+	min-height: 44px;
+	border-radius: 6px;
+}
+
 /* ── Lifted state for row / column headers during drag ─────────────────────── */
 
 .sg-row-header.sg-header--lifted,
@@ -10725,12 +10771,14 @@ body {
 }
 .sg-settings-new-template-row .setting-item-info { display: none; }
 
-/* ── Footer ── */
+/* ── Footer ──
+   In its own tab, the bar grows by the part Obsidian's status bar covers
+   (measured in sheet-editor-view.ts), so the buttons sit above it. */
 .sg-sheet-footer {
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	padding: 12px 24px;
+	padding: 12px 24px calc(12px + var(--sg-sheet-status-clearance, 0px));
 	border-top: 1px solid var(--background-modifier-border);
 	background: var(--background-primary);
 	flex-shrink: 0;
@@ -10812,7 +10860,7 @@ body {
 	.sg-sheet-addfield { min-height: 44px; }
 	.sg-sheet-main { overflow: visible; padding: 14px 16px 20px; }
 	.sg-sheet-band { padding: 14px 16px 12px; }
-	.sg-sheet-footer { padding: 10px 16px; }
+	.sg-sheet-footer { padding: 10px 16px calc(10px + var(--sg-sheet-status-clearance, 0px)); }
 	.sg-sheet-discard { flex-wrap: wrap; padding: 10px 16px; }
 	.sg-sheet-discard-text { flex-basis: 100%; }
 	.sg-sheet-discard .sg-sheet-btn { flex: 1; height: 44px; }
@@ -10859,12 +10907,14 @@ body {
 	flex: 0 1 auto;
 	max-width: 620px;
 	height: auto;
-	max-height: calc(100% - 64px);
+	max-height: calc(100% - 32px - max(32px, var(--sg-sheet-status-clearance, 0px)));
 	margin: 32px auto 0;
 	border: 1px solid var(--background-modifier-border);
 	border-radius: var(--pv-radius);
 	overflow: hidden;
 }
+/* That card ends above the status bar already: its buttons need no extra room. */
+.sg-sheet-tab.sg-sheet-host--start .sg-sheet-footer { --sg-sheet-status-clearance: 0px; }
 @container sg-sheet-tab (min-width: 1041px) {
 	.sg-sheet-tab:not(.sg-sheet-host--start) > .sg-sheet {
 		border-inline: 1px solid var(--background-modifier-border);
@@ -10890,7 +10940,7 @@ body {
 	.sg-sheet-rail-facts { width: 100%; gap: 16px; }
 	.sg-sheet-main { overflow: visible; padding: 14px 16px 20px; }
 	.sg-sheet-band { padding: 14px 16px 12px; }
-	.sg-sheet-footer { padding: 10px 16px; }
+	.sg-sheet-footer { padding: 10px 16px calc(10px + var(--sg-sheet-status-clearance, 0px)); }
 	.sg-sheet-discard { flex-wrap: wrap; padding: 10px 16px; }
 	.sg-sheet-discard-text { flex-basis: 100%; }
 	.sg-start-choices { grid-template-columns: 1fr; padding: 16px; }
@@ -20835,7 +20885,7 @@ body.sg-plugin-active a.internal-link {
 	right: 0;
 	bottom: 0;
 	width: 340px;
-	max-width: calc(100vw - 16px);
+	max-width: 100%; /* of the Timeline, not the window: a narrow split is smaller */
 	display: flex;
 	flex-direction: column;
 	/* min-height:0 chain: the body child scrolls, the panel never grows. */
@@ -20985,7 +21035,7 @@ body.sg-plugin-active a.internal-link {
 		left: 0;
 		right: 0;
 		bottom: 0;
-		width: 100vw;
+		width: auto; /* left + right decide: 100vw would ignore an open sidebar */
 		max-width: none;
 		max-height: 88dvh;
 		min-height: 0;
@@ -20995,6 +21045,12 @@ body.sg-plugin-active a.internal-link {
 		border-radius: var(--pv-radius-float) var(--pv-radius-float) 0 0;
 		box-shadow: var(--pv-shadow-float-up);
 		transform: translateY(100%);
+	}
+
+	/* A small computer window: inside the Timeline, so it ends above the status bar. */
+	body:not(.is-mobile) .sg-tl-editor {
+		position: absolute;
+		max-height: 100%;
 	}
 
 	.sg-tl-editor.is-open {
@@ -28097,6 +28153,7 @@ body.is-phone .sg-codex-cols-pop--phone .sg-codex-cols-dots svg {
 
 	.sg-codex-table-frame {
 		min-height: 180px;
+		overscroll-behavior-y: auto;
 	}
 }
 
@@ -28282,4 +28339,272 @@ body.theme-dark .sg-outline-root button.sg-todo-link-chip.sg-todo-link-chip {
 body.theme-dark .sg-outline-root button.sg-todo-due.sg-todo-due:not(:focus-visible),
 body.theme-dark .sg-outline-root button.sg-todo-link-chip.sg-todo-link-chip:not(:focus-visible) {
 	box-shadow: none;
+}
+
+/* ═══ Gather sheets into the series Codex: the line in the Codex, and the window with the list ═══ */
+
+.sg-codex-gather {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 8px 16px;
+	margin-bottom: 16px;
+	padding: 10px 14px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--pv-radius);
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+}
+.sg-codex-gather-buttons {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+/* The first time: the whole explanation, buttons under it. */
+.sg-codex-gather--first {
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 14px;
+	padding: 18px 20px;
+	font-size: var(--font-ui-medium);
+}
+.sg-codex-gather--first .sg-codex-gather-text {
+	max-width: 68ch;
+	line-height: 1.55;
+}
+.sg-codex-gather--first h4 {
+	margin: 0 0 8px;
+	font-size: var(--font-ui-medium);
+	font-weight: var(--font-semibold);
+	color: var(--text-normal);
+}
+.sg-codex-gather--first p {
+	margin: 0;
+}
+.sg-codex-gather--first p + p {
+	margin-top: 8px;
+}
+/* Table view pins its own frame; with the explanation above it, the page scrolls instead. */
+.sg-codex-gallery--table.sg-codex-gallery--explained {
+	overflow-y: auto;
+}
+.sg-codex-gallery--explained .sg-codex-table-host {
+	flex: 0 0 auto;
+}
+.sg-codex-gallery--explained .sg-codex-table-frame {
+	max-height: 70vh;
+	overscroll-behavior-y: auto; /* a swipe or wheel over the table moves the page on */
+}
+.notice .sg-gather-notice-line ~ button.sg-setup-notice-open {
+	margin: 8px 0 0;
+}
+.sg-gather-notice-line + .sg-gather-notice-line {
+	margin-top: 6px;
+}
+button.sg-codex-gather-later.sg-codex-gather-later {
+	height: auto;
+	padding: 6px 8px;
+	border: none;
+	background: none;
+	box-shadow: none;
+	color: var(--text-muted);
+	font-size: inherit;
+	cursor: pointer;
+}
+button.sg-codex-gather-later.sg-codex-gather-later:hover {
+	color: var(--text-normal);
+}
+button.sg-codex-gather-later.sg-codex-gather-later:focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 2px;
+}
+
+.sg-gather .sg-gather-note {
+	margin: 0 0 14px;
+	line-height: 1.5;
+	color: var(--text-muted);
+}
+.sg-gather h3 {
+	/* keeps the title clear of the window's × */
+	padding-inline-end: 24px;
+}
+.sg-gather .sg-gather-why {
+	margin: 0 0 14px;
+	line-height: 1.5;
+}
+.sg-gather .sg-gather-why summary {
+	color: var(--text-normal);
+	cursor: pointer;
+}
+.sg-gather .sg-gather-why p {
+	margin: 8px 0 0;
+	color: var(--text-muted);
+}
+body.is-mobile .sg-gather .sg-gather-why summary {
+	padding: 11px 0;
+}
+/* The two lists scroll; the title and the buttons stay in sight. */
+.sg-gather .sg-gather-lists {
+	max-height: 44vh;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	margin-bottom: 14px;
+}
+.sg-gather .sg-gather-lists:focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 2px;
+	border-radius: var(--pv-radius);
+}
+.sg-gather .sg-gather-section + .sg-gather-section {
+	margin-top: 18px;
+}
+.sg-gather .sg-gather-section h4 {
+	margin: 0 0 4px;
+	font-size: var(--font-ui-small);
+	font-weight: var(--font-semibold);
+	color: var(--text-normal);
+}
+.sg-gather .sg-gather-section ul {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.sg-gather .sg-gather-section li {
+	padding: 8px 0;
+	border-top: 1px solid color-mix(in srgb, var(--text-normal) 8%, transparent);
+	overflow-wrap: anywhere;
+}
+.sg-gather .sg-gather-name {
+	color: var(--text-normal);
+}
+.sg-gather .sg-gather-place {
+	margin-inline-start: 8px;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+.sg-gather .sg-gather-detail {
+	margin-top: 2px;
+	font-size: var(--font-ui-smaller);
+	line-height: 1.45;
+	color: var(--text-muted);
+}
+.sg-gather .sg-gather-block {
+	margin: 0 0 10px;
+	padding: 10px 12px;
+	border-radius: var(--pv-radius);
+	background: color-mix(in srgb, var(--color-orange) 12%, transparent);
+	line-height: 1.5;
+	color: var(--text-normal);
+}
+.sg-gather .sg-gather-progress {
+	margin-inline-end: auto;
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+}
+.sg-gather .sg-modal-actions {
+	flex-wrap: wrap;
+}
+body.is-mobile .sg-codex-gather-buttons button,
+body.is-mobile .sg-gather .sg-modal-actions button.sg-modal-btn {
+	min-height: 44px;
+}
+body.is-mobile .sg-codex-gather-buttons button:first-child,
+body.is-mobile .sg-gather .sg-modal-actions button.sg-modal-btn {
+	flex: 1 1 132px;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Look: follow my Obsidian theme (Settings → Plotverk → General → "Look")
+   Off by default. The class pv-look-obsidian is on body only while the writer
+   chose "Follow my Obsidian theme", and EVERY rule here starts with it, so
+   Plotverk's own look never changes. Keep this section LAST in the file: it
+   wins by coming after rules of the same weight.
+   Fonts and colours only: no sizes, corners, shadows, spacing or icons.
+   Colours the writer picks (status, labels, plotlines) stay theirs.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+body.pv-look-obsidian {
+	--pv-font: var(--font-interface);
+	--pv-serif: var(--font-text);
+
+	--sg-accent:       var(--interactive-accent);
+	--sg-accent-hover: var(--interactive-accent-hover);
+	--sg-accent-muted: color-mix(in srgb, var(--interactive-accent) 10%, transparent);
+	--sg-ink-accent:   var(--text-accent);
+}
+
+/* Light: the theme's own accent, page and lines, not deepened or whitened */
+body.pv-look-obsidian:not(.theme-dark) {
+	--sg-btn-main-bg:       var(--interactive-accent);
+	--sg-btn-main-bg-hover: var(--interactive-accent-hover);
+}
+body.pv-look-obsidian:not(.theme-dark),
+body.pv-look-obsidian:not(.theme-dark) :is(.sg-dash-root, .sg-codex-root, .sg-outline-root, .sg-history-root,
+	.sg-view-root, .sg-tl-root, .sg-st-root, .sg-rg-root, .sg-sm-root, .sg-sheet-tab,
+	.sg-welcome, .sg-intent, .modal-container) {
+	--sg-lt-page:       var(--background-secondary);
+	--sg-lt-surface:    var(--background-primary);
+	--sg-lt-edge:       var(--background-modifier-border);
+	--sg-lt-hairline:   var(--background-modifier-border);
+	--sg-lt-tint-hover: var(--background-modifier-hover);
+	--sg-lt-tint-press: var(--background-modifier-hover);
+}
+
+/* Plot Grid and its card editor: they set a purple accent of their own */
+body.pv-look-obsidian :is(.sg-view-root, .sg-side-panel) {
+	--sg-accent:        var(--interactive-accent);
+	--sg-accent-hover:  var(--interactive-accent-hover);
+	--sg-accent-muted:  color-mix(in srgb, var(--interactive-accent) 10%, transparent);
+	--sg-editing-bar:   var(--interactive-accent);
+	--sg-resize-accent: var(--interactive-accent);
+	--sg-active-bg:     var(--background-modifier-hover);
+	--sg-cell-bg:       var(--background-primary);
+	--sg-text:          var(--text-normal);
+}
+
+/* Welcome and "What do you create?": the theme's accent instead of their purple */
+body.pv-look-obsidian :is(.sg-welcome, .sg-intent) {
+	--interactive-accent:       inherit;
+	--interactive-accent-hover: inherit;
+}
+
+/* Writing Desk: the sidebar's own background, and rows coloured like the file list */
+body.pv-look-obsidian .sg-outline-root {
+	background: var(--background-secondary);
+}
+body.pv-look-obsidian .sg-outline-root .sg-outline-scene.sg-outline-scene:not(.sg-outline-scene--divider):not(.sg-outline-scene--empty) {
+	color: var(--nav-item-color);
+}
+body.pv-look-obsidian .sg-outline-root .sg-outline-scene.sg-outline-scene:not(.sg-outline-scene--divider):not(.sg-outline-scene--empty):hover {
+	background: var(--nav-item-background-hover);
+	color: var(--nav-item-color-hover);
+}
+body.pv-look-obsidian .sg-outline-root .sg-outline-scene.sg-outline-scene.is-active:not(.sg-outline-scene--divider):not(.sg-outline-scene--empty),
+body.pv-look-obsidian .sg-outline-root .sg-outline-scene.sg-outline-scene.is-active:not(.sg-outline-scene--divider):not(.sg-outline-scene--empty):hover {
+	background: var(--nav-item-background-active);
+	color: var(--nav-item-color-active);
+}
+body.pv-look-obsidian .sg-outline-root .sg-outline-scene.is-active .sg-outline-scene-title {
+	color: inherit;
+}
+
+/* Fixed greens, ambers and greys that have a theme colour of the same meaning */
+body.pv-look-obsidian .sg-card-goalbar.is-met .sg-card-goalbar-fill {
+	background: var(--color-green);
+}
+body.pv-look-obsidian .sg-outline-streak--at-risk {
+	background: color-mix(in srgb, var(--color-orange) 14%, var(--background-secondary));
+	border-left-color: var(--color-orange);
+}
+body.pv-look-obsidian :is(.sg-rel-loop-warning, .sg-rg-loop-warning) {
+	background: color-mix(in srgb, var(--color-orange) 14%, transparent);
+	border-left-color: var(--color-orange);
+}
+body.pv-look-obsidian .sg-card-notes mark {
+	background: var(--text-highlight-bg);
+}
+body.pv-look-obsidian.sg-plugin-active a.internal-link {
+	border-bottom-color: var(--background-modifier-border);
 }

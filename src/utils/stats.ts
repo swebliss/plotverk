@@ -47,6 +47,13 @@ export function startOfYear(d: Date): Date {
 }
 
 /** Sum a day-keyed word history over [since, now] (inclusive, by day key). */
+/** The daily word counts of several books together (a whole series), day by day. */
+export function joinHistories(histories: ReadonlyArray<Record<string, number> | undefined>): Record<string, number> {
+	const out: Record<string, number> = {};
+	for (const h of histories) for (const [day, words] of Object.entries(h ?? {})) out[day] = (out[day] ?? 0) + words;
+	return out;
+}
+
 export function sumSince(history: Record<string, number>, since: Date, now: Date): number {
 	const from = dayKey(since);
 	const to = dayKey(now);

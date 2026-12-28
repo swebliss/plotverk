@@ -1,4 +1,4 @@
-import { App, Notice, PluginSettingTab, Setting, type SettingDefinitionItem } from 'obsidian';
+import { App, Notice, PluginSettingTab, Setting, TFolder, type SettingDefinitionItem } from 'obsidian';
 import { runSafely } from '../utils/report-error';
 import type StorygridPlugin from '../main';
 import { getAllTemplates } from '../templates/story-templates';
@@ -8,7 +8,9 @@ import { setPhosphorIcon, WRITERS_PANEL_ICON, CODEX_ICON } from '../utils/icons'
 import { canUse, getEntitlementState, setEntitlementState, type FeatureId } from '../entitlements/entitlements';
 import { MODULES, writersPanelTabDefault, type WritersPanelTab } from '../modules';
 import { findProjects } from '../entities/entity-manager';
-import { imagesFolderNameProblem, renameImagesFolders } from '../entities/sheet-images';
+import { imagesFolderNameProblem, renameImagesFolders, resolveCase } from '../entities/sheet-images';
+import { cleanFolderPath } from '../entities/series-scope';
+import { GatherModal } from '../modals/gather-modal';
 import { t } from '../i18n';
 import { createLockup } from '../ui/brand-mark';
 import { PUBLIC_BUILD } from '../build-flags';
@@ -16,6 +18,7 @@ import { TemplateBuilderModal } from '../modals/template-builder-modal';
 import { ConfirmModal } from '../modals/prompt-modal';
 import { mountRelTypeWizard, renderLineStylePicker } from '../ui/rel-type-wizard';
 import { debounce } from '../utils/debounce';
+import { normalizeLook } from '../utils/look';
 import { isBuiltInPalette, renamePalette, deletePalette } from '../utils/palettes';
 
 type SettingsSection = 'general' | 'plot-grid' | 'world-codex' | 'writing' | 'views' | 'pro';
@@ -240,6 +243,20 @@ export class StorygridSettingsTab extends PluginSettingTab {
 		// Startup & identity
 		const startSec = this.section(parent, t('settings.general.startupIdentity.title'));
 
+		// saveSettings() puts the look on every open window straight away.
+		new Setting(startSec)
+			.setName(t('settings.general.look.name'))
+			.setDesc(t('settings.general.look.desc'))
+			.addDropdown((dd) =>
+				dd
+					.addOptions({ plotverk: t('settings.general.look.plotverk'), obsidian: t('settings.general.look.obsidian') })
+					.setValue(normalizeLook(this.plugin.settings.look))
+					.onChange(async (v) => {
+						this.plugin.settings.look = normalizeLook(v);
+						await this.plugin.saveSettings();
+					})
+			);
+
 		new Setting(startSec)
 			.setName(t('settings.general.openDashboard.name'))
 			.setDesc(t('settings.general.openDashboard.desc'))
@@ -288,6 +305,7 @@ export class StorygridSettingsTab extends PluginSettingTab {
 					.onChange(async (v) => {
 						this.plugin.settings.isSeriesMode = v;
 						await this.plugin.saveSettings();
+						this.display(); // "Gather sheets" below belongs to Series mode
 					})
 			);
 
@@ -477,6 +495,25 @@ export class StorygridSettingsTab extends PluginSettingTab {
 			}
 		}
 
+		// Sheets still in the book folders: the list first, then the move (Series mode only).
+		for (const [, sr] of seriesEntries) {
+			const root = cleanFolderPath(sr.rootPath);
+			if (!root || !this.plugin.gather.scopeFor(root)) continue;
+			const row = new Setting(parent)
+				.setName(t('gather.settings.name', { series: sr.name }))
+				.setDesc(t('gather.settings.desc'));
+			// Activity has this Undo too, but that screen can be turned off.
+			const last = this.plugin.gather.lastToUndo(root);
+			if (last) {
+				row.addButton((b) => b.setButtonText(t('gather.settings.undo')).onClick(() => {
+					b.setDisabled(true);
+					runSafely(this.plugin.gather.undo(last.id).finally(() => this.display()));
+				}));
+			}
+			row.addButton((b) => b.setButtonText(t('gather.offer.see'))
+				.onClick(() => new GatherModal(this.app, this.plugin.gather, root).open()));
+		}
+
 		// Add new series form
 		const addSeriesRow = parent.createDiv({ cls: 'sg-series-mgr-add sg-series-mgr-new-series' });
 		const newSeriesName = addSeriesRow.createEl('input', {
@@ -490,7 +527,8 @@ export class StorygridSettingsTab extends PluginSettingTab {
 		newSeriesNameErr.hide();
 		addSeriesBtn.addEventListener('click', () => { runSafely((async () => {
 				const name = newSeriesName.value.trim();
-				const rootPath = newSeriesRoot.value.trim();
+				const typed = cleanFolderPath(newSeriesRoot.value);
+				const rootPath = typed ? resolveCase(this.app, typed) : '';
 				if (!name) {
 					newSeriesName.addClass('sg-series-mgr-err');
 					newSeriesNameErr.setText('Enter a series name');
@@ -502,6 +540,13 @@ export class StorygridSettingsTab extends PluginSettingTab {
 				if (!rootPath) {
 					newSeriesRoot.addClass('sg-series-mgr-err');
 					newSeriesNameErr.setText('Enter a folder path');
+					newSeriesNameErr.show();
+					return;
+				}
+				// New sheets are saved here: a folder that isn't there is a slip of the pen, never a new place.
+				if (!(this.app.vault.getAbstractFileByPath(rootPath) instanceof TFolder)) {
+					newSeriesRoot.addClass('sg-series-mgr-err');
+					newSeriesNameErr.setText(t('settings.projects.noFolder', { path: rootPath }));
 					newSeriesNameErr.show();
 					return;
 				}

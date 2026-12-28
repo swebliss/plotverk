@@ -1,6 +1,9 @@
 import { App, Modal, Notice, TFile } from 'obsidian';
 import { findMentionsGrouped, GroupedMention } from '../refs/matcher';
 import { applySpans } from '../refs/apply';
+import { linkToEntry } from '../refs/entity-link';
+import { refIdOf } from '../refs/reference-index';
+import { sheetPlaceLabels } from '../entities/entity-manager';
 import type { MentionCandidate } from '../refs/references';
 import { getKindSpec } from '../entities/entity-kinds';
 import type { EntityKind } from '../entities/entity-kinds';
@@ -27,11 +30,13 @@ function contextSnippet(
     };
 }
 
-function entityLabel(candidate: MentionCandidate, kindMap: Map<string, EntityKind>): string {
+function entityLabel(candidate: MentionCandidate, kindMap: Map<string, EntityKind>, place?: string): string {
     const name = candidate.notePath.split('/').pop()?.replace(/\.md$/, '') ?? candidate.notePath;
     const kind = kindMap.get(candidate.entityId);
     const kindLabel = kind ? getKindSpec(kind).singular : '';
-    return kindLabel ? `${name} (${kindLabel})` : name;
+    // Two entries with one name also say where each lives (the series, or its book).
+    const what = [kindLabel, place].filter(Boolean).join(', ');
+    return what ? `${name} (${what})` : name;
 }
 
 // ── Confirm modal ─────────────────────────────────────────────────────────────
@@ -47,6 +52,7 @@ export class ScanMentionsModal extends Modal {
         private readonly originalText: string,
         private readonly groups: GroupedMention[],
         private readonly kindMap: Map<string, EntityKind>,
+        private readonly places: Map<string, string> = new Map(),
     ) {
         super(app);
         this.chosen = new Map(
@@ -153,7 +159,7 @@ export class ScanMentionsModal extends Modal {
                 select = info.createEl('select', { cls: 'sg-scan-ambiguity-select' });
                 select.disabled = !isChecked;
                 for (const candidate of group.candidates) {
-                    const opt = select.createEl('option', { value: candidate.entityId, text: entityLabel(candidate, this.kindMap) });
+                    const opt = select.createEl('option', { value: candidate.entityId, text: entityLabel(candidate, this.kindMap, this.places.get(candidate.notePath)) });
                     if (chosenCandidate?.entityId === candidate.entityId) opt.selected = true;
                 }
                 select.addEventListener('change', () => {
@@ -205,7 +211,7 @@ export class ScanMentionsModal extends Modal {
                     stale = true;
                     return current;
                 }
-                return applySpans(current, confirmed);
+                return applySpans(current, confirmed, (path, shown) => linkToEntry(this.app, path, shown, this.file.path));
             });
             if (stale) {
                 new Notice('This note changed since the scan — run the scan again.');
@@ -239,7 +245,7 @@ export function registerScanCommand(plugin: StorygridPlugin): void {
             const matchables = plugin.referenceIndex.buildMatchableEntitiesFor(file.path);
 
             if (!matchables.length) {
-                new Notice('No Codex entries indexed yet. Open a project first.');
+                new Notice(plugin.entityIndex.rootFor(file.path) === null ? 'No Codex entries indexed yet. Open a project first.' : t('scan.notice.emptyCodex'));
                 return;
             }
 
@@ -252,10 +258,12 @@ export function registerScanCommand(plugin: StorygridPlugin): void {
             // Build entityId → kind lookup from the live entity index
             const kindMap = new Map<string, EntityKind>();
             for (const entity of plugin.entityIndex.getAllEntities()) {
-                if (entity.entityId) kindMap.set(entity.entityId, entity.kind);
+                kindMap.set(refIdOf(entity), entity.kind);
             }
 
-            new ScanMentionsModal(plugin.app, file, text, groups, kindMap).open();
+            const root = plugin.entityIndex.rootFor(file.path);
+            const places = root === null ? undefined : sheetPlaceLabels(plugin.app, root, plugin.entityIndex.entriesFor(file.path));
+            new ScanMentionsModal(plugin.app, file, text, groups, kindMap, places).open();
         },
     });
 }

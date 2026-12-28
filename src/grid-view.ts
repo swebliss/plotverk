@@ -10,7 +10,7 @@ import { measuredScale, toLayoutPx } from './utils/zoom-scale';
 import type StorygridPlugin from './main';
 import { onSettingsChanged } from './utils/obsidian-internals';
 import { openSheetEditor } from './sheet-editor-view';
-import { followPathMoves, pathMoveMark } from './utils/project-move';
+import { followPathMoves, followRootMoves, pathMoveMark } from './utils/project-move';
 import { LinkDocModal } from './modals/link-doc-modal';
 import { EntityPickerModal } from './modals/entity-picker-modal';
 import { CodexLinkModal, CodexKindPickerModal } from './modals/codex-link-modal';
@@ -78,6 +78,9 @@ import {
 	addCharacterToCard,
 	commitCardDraft,
 } from './grid-data';
+import { cardsInRect, CellMove, clampGroupOffset, planGroupMove, replayCellMoves } from './grid-group-move';
+import type { GridMoveTarget } from './grid-move-service';
+import { bottomClearance, MAX_BOTTOM_LIFT } from './ui/bottom-clearance';
 
 export const VIEW_TYPE_STORYGRID = 'storygrid-grid-view';
 
@@ -89,7 +92,7 @@ function axisTint(color: string): string {
 	return `color-mix(in srgb, ${color} var(--sg-axis-strength, 100%), white)`;
 }
 
-export class StorygridView extends ItemView {
+export class StorygridView extends ItemView implements GridMoveTarget {
 	private plugin: StorygridPlugin;
 	private filePath: string = '';
 	private gridData: GridData | null = null;
@@ -186,6 +189,16 @@ export class StorygridView extends ItemView {
 
 	// Keyboard-selected card (click to select, arrows to move, Enter to edit)
 	private selectedCardId: string | null = null;
+	// Every selected card (several when picked with Ctrl/Cmd/Shift-click or on a phone); holds selectedCardId too
+	private selectedCardIds = new Set<string>();
+	// The card a Shift-click range starts from (the last card picked on its own or added)
+	private selectionAnchorId: string | null = null;
+	// Phones: picking several cards (held a card still and let go); taps add or take out until Done
+	private phoneSelecting = false;
+	// Phones: a click the browser may send right after the hold that picked a card is not a tap
+	private ignoreCardClick: { cardId: string; until: number } | null = null;
+	// The click that picked a card, so the same click doesn't also fold the card out
+	private lastPickClick: MouseEvent | null = null;
 	private _gridKeydownHandler: ((e: KeyboardEvent) => void) | null = null;
 
 	// Grid zoom level (1.0 = 100%)
@@ -428,6 +441,13 @@ export class StorygridView extends ItemView {
 			await this.flushPendingEdits();
 			this.gridData = null;
 		}
+		// Another grid in this tab: no card stays picked from the last one (a copied grid shares card ids).
+		if (this.filePath !== filePath) {
+			this.selectedCardIds = new Set();
+			this.selectedCardId = null;
+			this.selectionAnchorId = null;
+			this.phoneSelecting = false;
+		}
 		this.filePath = filePath;
 		const file = this.app.vault.getAbstractFileByPath(filePath);
 		if (!(file instanceof TFile)) {
@@ -620,6 +640,8 @@ export class StorygridView extends ItemView {
 		// Render side panel (hidden by default, will open if a card was open)
 		this.panelEl = body.createDiv({ cls: 'sg-side-panel' });
 		this.renderSidePanelShell(this.panelEl);
+		// Phones, while picking cards: the bar under the grid survives a full redraw
+		this.updateSelectionBar();
 
 		this.maybeStartNewGridTour();
 
@@ -900,6 +922,7 @@ export class StorygridView extends ItemView {
 
 
 	private renderGrid(parent: HTMLElement): void {
+		this.pruneSelection();
 		if (!this.gridData) return;
 		// Which setup steps are planned on which card (for the card markers).
 		this.readSetupLines();
@@ -1097,7 +1120,13 @@ export class StorygridView extends ItemView {
 			} else if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
 				e.preventDefault();
 				// Ctrl/Cmd+arrows physically move the card; plain arrows navigate the selection
-				if (e.ctrlKey || e.metaKey) {
+				const keyGroup = (e.ctrlKey || e.metaKey) ? this.dragGroupFor(this.selectedCardId) : null;
+				if (keyGroup) {
+					// Several cards selected: the whole group moves one step
+					const step: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+					const [dRow, dCol] = step[e.key];
+					this.commitGroupMove(keyGroup, dRow, dCol);
+				} else if (e.ctrlKey || e.metaKey) {
 					this.moveSelectedCard(e.key as 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight');
 				} else {
 					this.navigateSelection(e.key as 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight');
@@ -1151,6 +1180,24 @@ export class StorygridView extends ItemView {
 		// Click-to-select for keyboard nav (edit button click handled separately via stopPropagation)
 		cardEl.addEventListener('click', (e) => {
 			if ((e.target as HTMLElement).closest('.sg-card-edit-btn')) return;
+			// Phones: the click right after a hold that picked this card is not a new tap.
+			if (this.ignoreCardClick?.cardId === card.id && Date.now() < this.ignoreCardClick.until) {
+				this.ignoreCardClick = null;
+				this.lastPickClick = e;
+				return;
+			}
+			// Phones, while picking: a tap adds the card or takes it out.
+			if (this.phoneSelecting) {
+				this.lastPickClick = e;
+				this.toggleCardInSelection(card.id);
+				return;
+			}
+			// Picking several cards: Shift = the rectangle from the last picked card, Ctrl/Cmd = add or take out.
+			if (this.isSelectionClick(e)) {
+				if (e.shiftKey) this.selectCardRange(card.id);
+				else this.toggleCardInSelection(card.id);
+				return;
+			}
 			this.selectCard(card.id);
 		});
 
@@ -1201,7 +1248,7 @@ export class StorygridView extends ItemView {
 		}
 
 		// Restore selected state after re-render
-		if (this.selectedCardId === card.id) {
+		if (this.selectedCardIds.has(card.id)) {
 			cardEl.classList.add('sg-card--selected');
 		}
 
@@ -1338,6 +1385,8 @@ export class StorygridView extends ItemView {
 			// Don't toggle when clicking the edit button, status dot, or any link
 			if ((e.target as HTMLElement).closest('.sg-card-controls')) return;
 			if ((e.target as HTMLElement).closest('a')) return;
+			// A click that picks cards (Ctrl/Cmd or Shift, or a tap while picking on a phone) only selects; it doesn't fold the card out.
+			if (e === this.lastPickClick || this.isSelectionClick(e)) return;
 
 			if (cardEl.classList.contains('sg-card--expanded')) {
 				cardEl.classList.remove('sg-card--expanded');
@@ -1925,6 +1974,17 @@ export class StorygridView extends ItemView {
 		let lastCell: HTMLElement | null = null;
 		let liveSwapEl: HTMLElement | null = null; // occupant card currently preview-slid
 		let dragScale = 1; // grid zoom scale, measured once when the drag starts (see measureGridScale)
+		// Several selected cards dragged together (null = the ordinary one-card drag)
+		let group: string[] | null = null;
+		let groupLit: HTMLElement[] = []; // cells lit as the group's landing spots
+
+		const clearGroupLit = () => {
+			for (const td of groupLit) td.removeClass('sg-drag-over');
+			groupLit = [];
+		};
+		const groupCardEls = (): HTMLElement[] => (group ?? [])
+			.map((id) => this.contentEl.querySelector<HTMLElement>(`.sg-card[data-card-id="${id}"]`))
+			.filter((x): x is HTMLElement => !!x);
 
 		const restoreLiveSwap = (animate: boolean) => {
 			if (!liveSwapEl) return;
@@ -1942,6 +2002,9 @@ export class StorygridView extends ItemView {
 			this.dragGhost?.remove();
 			this.dragGhost = null;
 			el.classList.remove('sg-dragging');
+			for (const c of groupCardEls()) c.removeClass('sg-dragging');
+			clearGroupLit();
+			group = null;
 			lastCell?.classList.remove('sg-drag-over');
 			restoreLiveSwap(false);
 			lastCell = null;
@@ -1968,13 +2031,18 @@ export class StorygridView extends ItemView {
 				el.classList.remove('sg-card--expanded');
 				const collapseH = (this.gridData?.rows.find(r => r.id === card.rowId)?.height ?? 130) - 6;
 				el.style.minHeight = `${collapseH}px`;
+				// Dragging one of several selected cards carries them all
+				group = this.dragGroupFor(card.id);
 				// Mark source as placeholder
 				el.classList.add('sg-dragging');
+				for (const c of groupCardEls()) c.addClass('sg-dragging');
 
 				// Build lifted ghost clone
 				const ghost = el.cloneNode(true) as HTMLElement;
 				ghost.classList.add('sg-drag-ghost');
-				ghost.classList.remove('sg-dragging', 'sg-drag-swap');
+				ghost.classList.remove('sg-dragging', 'sg-drag-swap', 'sg-card--selected');
+				// How many cards travel with it
+				if (group) ghost.createDiv({ cls: 'sg-drag-ghost-count', text: String(group.length) });
 				// The ghost is a clone in <body> (NOT zoomed). All of its positioning math
 				// below is therefore in plain viewport px — it never reads a zoomed rect, so
 				// it can't be thrown off by how the engine reports zoomed coordinates.
@@ -2010,6 +2078,19 @@ export class StorygridView extends ItemView {
 			// (ghost has pointer-events:none so elementFromPoint sees through it)
 			const hit    = doc.elementFromPoint(cursorX, cursorY) as HTMLElement | null;
 			const cell   = hit?.closest<HTMLElement>('[data-row-id][data-col-id]') ?? null;
+
+			if (group) {
+				// The group: light up every spot it would land on (stopped at the grid edge)
+				if (cell !== lastCell) {
+					lastCell = cell;
+					clearGroupLit();
+					for (const td of this.groupLandingCells(group, this.groupOffsetTo(card, cell))) {
+						td.addClass('sg-drag-over');
+						groupLit.push(td);
+					}
+				}
+				return;
+			}
 
 			if (cell !== lastCell) {
 				lastCell?.classList.remove('sg-drag-over');
@@ -2059,6 +2140,15 @@ export class StorygridView extends ItemView {
 			// Find drop target while ghost is still alive
 			const hit  = doc.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
 			const cell = hit?.closest<HTMLElement>('[data-row-id][data-col-id]') ?? null;
+
+			if (group) {
+				// The group lands where its spots were lit; dropped outside the grid, nothing moves.
+				const ids = group;
+				const off = cell ? this.groupOffsetTo(card, cell) : { dRow: 0, dCol: 0 };
+				cleanup();
+				this.commitGroupMove(ids, off.dRow, off.dCol);
+				return;
+			}
 
 			// Capture the displaced card's current visual position + the source cell
 			// BEFORE the re-render, so we can FLIP it smoothly into place too
@@ -2175,7 +2265,27 @@ export class StorygridView extends ItemView {
 
 	private bindTouchDrag(el: HTMLElement, card: SceneCard): void {
 		const doc = el.doc;
+		let startX = 0;
+		let startY = 0;
+		// The finger travelled after the hold: a drag. Held still and let go: the card is picked.
+		let moved = false;
+		// Several selected cards dragged together (null = the ordinary one-card drag)
+		let group: string[] | null = null;
+		let groupLit: HTMLElement[] = [];
+		const clearGroupLit = () => {
+			for (const td of groupLit) td.removeClass('sg-drag-over');
+			groupLit = [];
+		};
+		const groupCardEls = (): HTMLElement[] => (group ?? [])
+			.map((id) => this.contentEl.querySelector<HTMLElement>(`.sg-card[data-card-id="${id}"]`))
+			.filter((x): x is HTMLElement => !!x);
+
 		el.addEventListener('touchstart', (e) => {
+			const first = e.touches[0];
+			startX = first?.clientX ?? 0;
+			startY = first?.clientY ?? 0;
+			moved = false;
+			group = null;
 			// Long-press (350ms) activates touch drag to distinguish from scroll
 			this.touchLongPressTimer = window.setTimeout(() => {
 				this.touchDragCardId = card.id;
@@ -2185,6 +2295,7 @@ export class StorygridView extends ItemView {
 				// Create a visual ghost clone that follows the finger
 				this.touchGhost = el.cloneNode(true) as HTMLElement;
 				this.touchGhost.classList.add('sg-touch-ghost');
+				this.touchGhost.classList.remove('sg-card--selected');
 				this.touchGhost.style.width = `${el.offsetWidth}px`;
 				doc.body.appendChild(this.touchGhost);
 
@@ -2207,21 +2318,40 @@ export class StorygridView extends ItemView {
 			// Prevent page scroll while dragging a card
 			e.preventDefault();
 			const touch = e.touches[0];
+			if (!moved && Math.hypot(touch.clientX - startX, touch.clientY - startY) > 10) {
+				moved = true;
+				// Dragging one of several selected cards carries them all
+				group = this.dragGroupFor(card.id);
+				if (group) {
+					for (const c of groupCardEls()) c.addClass('sg-dragging');
+					this.touchGhost?.createDiv({ cls: 'sg-drag-ghost-count', text: String(group.length) });
+				}
+			}
 			this.moveTouchGhost(touch.clientX, touch.clientY);
 			this.autoScrollGrid(touch.clientX, touch.clientY);
 
-			// Highlight the cell under the finger
+			// Highlight the cell under the finger (the group: every spot it would land on)
 			const target = doc.elementFromPoint(touch.clientX, touch.clientY) as HTMLElement | null;
 			const cell = target?.closest('[data-row-id][data-col-id]') as HTMLElement | null;
 
 			if (cell !== this.touchLastTarget) {
-				this.touchLastTarget?.classList.remove('sg-drag-over');
-				cell?.classList.add('sg-drag-over');
+				if (group) {
+					// The one-card highlight from before the finger started travelling goes too
+					this.touchLastTarget?.classList.remove('sg-drag-over');
+					clearGroupLit();
+					for (const td of this.groupLandingCells(group, this.groupOffsetTo(card, cell))) {
+						td.addClass('sg-drag-over');
+						groupLit.push(td);
+					}
+				} else {
+					this.touchLastTarget?.classList.remove('sg-drag-over');
+					cell?.classList.add('sg-drag-over');
+				}
 				this.touchLastTarget = cell ?? null;
 			}
 		}, { passive: false });
 
-		const endTouch = (e: TouchEvent) => {
+		const endTouch = (e: TouchEvent, cancelled: boolean) => {
 			if (this.touchLongPressTimer !== null) {
 				window.clearTimeout(this.touchLongPressTimer);
 				this.touchLongPressTimer = null;
@@ -2231,6 +2361,30 @@ export class StorygridView extends ItemView {
 			const touch = e.changedTouches[0];
 			const target = doc.elementFromPoint(touch.clientX, touch.clientY) as HTMLElement | null;
 			const cell = target?.closest('[data-row-id][data-col-id]') as HTMLElement | null;
+
+			const ids = group;
+			for (const c of groupCardEls()) c.removeClass('sg-dragging');
+			clearGroupLit();
+			group = null;
+
+			if (!moved && !cancelled) {
+				// Held still and let go: pick this card (starts picking several). No click after it,
+				// which would take the card straight out again.
+				e.preventDefault();
+				this.cleanupTouchDrag();
+				this.ignoreCardClick = { cardId: card.id, until: Date.now() + 600 };
+				this.pickCardOnPhone(card.id);
+				return;
+			}
+
+			if (ids) {
+				this.cleanupTouchDrag();
+				if (!cancelled && cell) {
+					const off = this.groupOffsetTo(card, cell);
+					this.commitGroupMove(ids, off.dRow, off.dCol);
+				}
+				return;
+			}
 
 			if (cell && this.gridData) {
 				const rowId = cell.getAttribute('data-row-id')!;
@@ -2243,8 +2397,8 @@ export class StorygridView extends ItemView {
 			this.cleanupTouchDrag();
 		};
 
-		el.addEventListener('touchend', endTouch);
-		el.addEventListener('touchcancel', endTouch);
+		el.addEventListener('touchend', (e) => endTouch(e, false));
+		el.addEventListener('touchcancel', (e) => endTouch(e, true));
 	}
 
 	private moveTouchGhost(clientX: number, clientY: number): void {
@@ -3538,7 +3692,7 @@ export class StorygridView extends ItemView {
 	}
 
 	private async createCharacterDocument(card?: SceneCard): Promise<void> {
-		const charactersPathAtOpen = this.resolveCharactersPath();
+		const projectRoot = this.resolveProjectRoot();
 		const moveMark = pathMoveMark();
 		// The editor is a tab: by Save this view may show another grid, or be closed.
 		const originGridId = this.gridData?.id ?? '';
@@ -3549,16 +3703,9 @@ export class StorygridView extends ItemView {
 			card?.title ?? '',
 			[],
 			async (name: string, fields, aliases, start) => {
-				const charactersPath = followPathMoves(charactersPathAtOpen, moveMark);
-				const safeName = name.trim().replace(/[\\/:*?"<>|]/g, '-') || localizedDefaultName('character');
-				const filePath = `${charactersPath}/${safeName}.md`;
-
 				let file: TFile;
 				try {
-					if (!this.app.vault.getAbstractFileByPath(charactersPath)) {
-						await this.app.vault.createFolder(charactersPath);
-					}
-					file = await createEntitySheet(this.app, filePath, 'character', name, fields, { aliases, cleanSlate: start?.cleanSlate });
+					file = await createEntityFile(this.app, followRootMoves(projectRoot, moveMark), 'character', name, fields, aliases, start?.cleanSlate);
 				} catch (err) {
 					// Nothing back: the sheet editor stays open with the writer's work.
 					new Notice(i18n('grid.notice.createSheetFailed', { msg: err instanceof Error ? err.message : '' }));
@@ -3581,7 +3728,7 @@ export class StorygridView extends ItemView {
 					}
 
 					await openOrReveal(this.app, file);
-					new Notice(i18n('grid.notice.characterCreated', { name: safeName }));
+					new Notice(i18n('grid.notice.characterCreated', { name: file.basename }));
 				} catch (err) {
 					reportError(err);
 				}
@@ -3594,13 +3741,13 @@ export class StorygridView extends ItemView {
 					await this.plugin.saveSettings();
 					new Notice(i18n('grid.notice.fieldTemplateSaved', { name: tpl.name }));
 				})()); },
-				projectRoot: this.resolveProjectRoot(),
+				projectRoot,
 			}
 		);
 	}
 
-	private async createLocationDocument(targetFolder?: string): Promise<void> {
-		const locationsPathAtOpen = targetFolder ?? this.resolveLocationsPath();
+	private async createLocationDocument(): Promise<void> {
+		const projectRoot = this.resolveProjectRoot();
 		const moveMark = pathMoveMark();
 
 		openSheetEditor(
@@ -3609,16 +3756,9 @@ export class StorygridView extends ItemView {
 			'',
 			[],
 			async (name: string, fields, aliases, start) => {
-				const locationsPath = followPathMoves(locationsPathAtOpen, moveMark);
-				const safeName = name.trim().replace(/[\\/:*?"<>|]/g, '-') || localizedDefaultName('location');
-				const filePath = `${locationsPath}/${safeName}.md`;
-
 				let file: TFile;
 				try {
-					if (!this.app.vault.getAbstractFileByPath(locationsPath)) {
-						await this.app.vault.createFolder(locationsPath);
-					}
-					file = await createEntitySheet(this.app, filePath, 'location', name, fields, { aliases, cleanSlate: start?.cleanSlate });
+					file = await createEntityFile(this.app, followRootMoves(projectRoot, moveMark), 'location', name, fields, aliases, start?.cleanSlate);
 				} catch (err) {
 					// Nothing back: the sheet editor stays open with the writer's work.
 					new Notice(i18n('grid.notice.createSheetFailed', { msg: err instanceof Error ? err.message : '' }));
@@ -3627,7 +3767,7 @@ export class StorygridView extends ItemView {
 				// The sheet exists. From here a hiccup is reported, never a reason to save again.
 				try {
 					await openOrReveal(this.app, file);
-					new Notice(i18n('grid.notice.locationCreated', { name: safeName }));
+					new Notice(i18n('grid.notice.locationCreated', { name: file.basename }));
 				} catch (err) {
 					reportError(err);
 				}
@@ -3640,6 +3780,7 @@ export class StorygridView extends ItemView {
 					await this.plugin.saveSettings();
 					new Notice(i18n('grid.notice.fieldTemplateSaved', { name: tpl.name }));
 				})()); },
+				projectRoot,
 			}
 		);
 	}
@@ -3648,20 +3789,9 @@ export class StorygridView extends ItemView {
 		return this.filePath ? projectRootFromGridPath(this.filePath) : '';
 	}
 
-	/**
-	 * Where new sheets made from this grid go: always this grid's own project
-	 * (see entityFolderForGrid) — never the project most recently created.
-	 */
-	private resolveCharactersPath(): string {
-		return entityFolderForGrid(this.filePath, 'character');
-	}
-
+	/** Scenes made from this grid stay with this grid's own book, also in a series. */
 	private resolveScenesPath(): string {
 		return entityFolderForGrid(this.filePath, 'scene');
-	}
-
-	private resolveLocationsPath(): string {
-		return entityFolderForGrid(this.filePath, 'location');
 	}
 
 	// ─── Card editor — side panel ─────────────────────────────────────────────
@@ -3702,8 +3832,9 @@ export class StorygridView extends ItemView {
 		this.panelCardId = card.id;
 		this.contentEl.querySelector<HTMLElement>(`[data-card-id="${card.id}"]`)
 			?.classList.add('sg-card--editing');
-		// Keep selection (dashed ring) in sync with the editing card
-		this.selectCard(card.id);
+		// Keep selection (dashed ring) in sync with the editing card; a card that is one of several picked keeps them all
+		if (this.selectedCardIds.size > 1 && this.selectedCardIds.has(card.id)) this.setSelection(this.selectedCardIds, card.id);
+		else this.selectCard(card.id);
 
 		// Draft is mutable; auto-saved on every change
 		const linkedDraftCopy: Record<string, string[]> = {};
@@ -4093,7 +4224,7 @@ export class StorygridView extends ItemView {
 							openSheetEditor(this.app, k, '', [], async (name, fields, aliases, start) => {
 								let file: TFile;
 								try {
-									file = await createEntityFile(this.app, followPathMoves(projectRoot, moveMark), k, name, fields, aliases, start?.cleanSlate);
+									file = await createEntityFile(this.app, followRootMoves(projectRoot, moveMark), k, name, fields, aliases, start?.cleanSlate);
 								} catch (err) {
 									// Nothing back: the sheet editor stays open with the writer's work.
 									new Notice(i18n('grid.notice.createSheetFailed', { msg: err instanceof Error ? err.message : '' }));
@@ -4110,7 +4241,7 @@ export class StorygridView extends ItemView {
 										autoSaveNow();
 									}
 									renderEvents();
-									new Notice(i18n('grid.notice.eventCreated', { name }));
+									new Notice(i18n('grid.notice.eventCreated', { name: file.basename }));
 								} catch (err) {
 									reportError(err);
 								}
@@ -4164,7 +4295,7 @@ export class StorygridView extends ItemView {
 							openSheetEditor(this.app, kind, '', [], async (name, fields, aliases, start) => {
 								let file: TFile;
 								try {
-									file = await createEntityFile(this.app, followPathMoves(projectRoot, moveMark), kind, name, fields, aliases, start?.cleanSlate);
+									file = await createEntityFile(this.app, followRootMoves(projectRoot, moveMark), kind, name, fields, aliases, start?.cleanSlate);
 								} catch (err) {
 									// Nothing back: the sheet editor stays open with the writer's work.
 									new Notice(i18n('grid.notice.createSheetFailed', { msg: err instanceof Error ? err.message : '' }));
@@ -4182,7 +4313,7 @@ export class StorygridView extends ItemView {
 										autoSaveNow();
 									}
 									renderChars();
-									new Notice(i18n('grid.notice.characterCreated', { name }));
+									new Notice(i18n('grid.notice.characterCreated', { name: file.basename }));
 								} catch (err) {
 									reportError(err);
 								}
@@ -4193,6 +4324,7 @@ export class StorygridView extends ItemView {
 									this.plugin.settings.characterFieldTemplates.push(tpl);
 									await this.plugin.saveSettings();
 								})()); },
+								projectRoot,
 							});
 						}
 					).open();
@@ -4309,7 +4441,7 @@ export class StorygridView extends ItemView {
 									async (name, fields, aliases, start) => {
 										let file: TFile;
 										try {
-											file = await createEntityFile(this.app, followPathMoves(projectRoot, moveMark), k, name, fields, aliases, start?.cleanSlate);
+											file = await createEntityFile(this.app, followRootMoves(projectRoot, moveMark), k, name, fields, aliases, start?.cleanSlate);
 										} catch (err) {
 											// Nothing back: the sheet editor stays open with the writer's work.
 											new Notice(i18n('grid.notice.createSheetFailed', { msg: err instanceof Error ? err.message : '' }));
@@ -4777,24 +4909,144 @@ export class StorygridView extends ItemView {
 
 	// ─── Keyboard card selection ──────────────────────────────────────────────
 
+	/** Select just this card (a plain click, the arrow keys, the card editor). */
 	private selectCard(cardId: string): void {
-		// Deselect previous
-		if (this.selectedCardId && this.selectedCardId !== cardId) {
-			this.contentEl.querySelector<HTMLElement>(`[data-card-id="${this.selectedCardId}"]`)
-				?.classList.remove('sg-card--selected');
+		this.phoneSelecting = false;
+		this.selectionAnchorId = cardId;
+		this.setSelection([cardId], cardId);
+	}
+
+	/** Ctrl/Cmd-click, or a tap while selecting on a phone: add the card to the selection, or take it out. */
+	private toggleCardInSelection(cardId: string): void {
+		const ids = new Set(this.selectedCardIds);
+		if (ids.has(cardId)) {
+			ids.delete(cardId);
+		} else {
+			ids.add(cardId);
+			this.selectionAnchorId = cardId;
 		}
-		this.selectedCardId = cardId;
-		const cardEl = this.contentEl.querySelector<HTMLElement>(`[data-card-id="${cardId}"]`);
-		cardEl?.classList.add('sg-card--selected');
-		cardEl?.focus();
+		const focus = ids.has(cardId) ? cardId : ([...ids].pop() ?? null);
+		this.setSelection(ids, focus);
+	}
+
+	/** Shift-click: every card in the rectangle from the last picked card to this one. */
+	private selectCardRange(cardId: string): void {
+		const anchor = this.selectionAnchorId ?? this.selectedCardId;
+		const ids = this.gridData && anchor ? cardsInRect(this.gridData, anchor, cardId) : [];
+		if (!ids.length) { this.selectCard(cardId); return; }
+		this.setSelection(ids, cardId);
+	}
+
+	private setSelection(ids: Iterable<string>, focusId: string | null): void {
+		const next = new Set(ids);
+		this.contentEl.querySelectorAll<HTMLElement>('.sg-card.sg-card--selected').forEach((el) => {
+			if (!next.has(el.getAttribute('data-card-id') ?? '')) el.removeClass('sg-card--selected');
+		});
+		this.selectedCardIds = next;
+		this.selectedCardId = focusId !== null && next.has(focusId) ? focusId : null;
+		for (const id of next) {
+			this.contentEl.querySelector<HTMLElement>(`.sg-card[data-card-id="${id}"]`)?.addClass('sg-card--selected');
+		}
+		if (this.selectedCardId) {
+			this.contentEl.querySelector<HTMLElement>(`.sg-card[data-card-id="${this.selectedCardId}"]`)?.focus();
+		}
+		if (next.size === 0) this.phoneSelecting = false;
+		this.updateSelectionBar();
+	}
+
+	/** Phones: a card held still and let go — the first starts picking several, the next ones are added or taken out. */
+	private pickCardOnPhone(cardId: string): void {
+		if (!this.phoneSelecting) {
+			this.selectCard(cardId);
+			this.phoneSelecting = true;
+			this.updateSelectionBar();
+			return;
+		}
+		this.toggleCardInSelection(cardId);
+	}
+
+	/** Phones, while picking: "3 cards selected · Done" under the grid. */
+	private updateSelectionBar(): void {
+		const wrapper = this.contentEl.querySelector<HTMLElement>(':scope > .sg-wrapper');
+		let bar = wrapper?.querySelector<HTMLElement>(':scope > .sg-select-bar') ?? null;
+		if (!this.phoneSelecting || !wrapper) {
+			bar?.remove();
+			return;
+		}
+		if (!bar) {
+			bar = wrapper.createDiv({ cls: 'sg-select-bar' });
+			bar.createSpan({ cls: 'sg-select-bar-count', attr: { 'aria-live': 'polite' } });
+			const done = bar.createEl('button', { cls: 'mod-cta sg-select-bar-done', text: i18n('grid.select.done') });
+			done.addEventListener('click', () => this.clearCardSelection());
+		}
+		const n = this.selectedCardIds.size;
+		bar.querySelector<HTMLElement>('.sg-select-bar-count')
+			?.setText(n === 1 ? i18n('grid.select.count.one') : i18n('grid.select.count', { count: n }));
+		this.liftSelectionBar(bar);
+		// Measured again once the screen has settled (Obsidian's toolbar may still be sliding in)
+		const settled = bar;
+		bar.win.requestAnimationFrame(() => { if (settled.isConnected) this.liftSelectionBar(settled); });
+	}
+
+	/** Obsidian: this tab changed size (screen turned, tab shown again) — the phone bar measures again. */
+	onResize(): void {
+		super.onResize();
+		const bar = this.contentEl.querySelector<HTMLElement>('.sg-select-bar');
+		if (bar) this.liftSelectionBar(bar);
+	}
+
+	/**
+	 * Phones: Obsidian's own toolbar floats over the bottom of the view, and the
+	 * iPhone home bar sits under it. Measure both and lift the bar's contents above
+	 * them — measured, never a fixed number (devices and Obsidian versions differ).
+	 */
+	private liftSelectionBar(bar: HTMLElement): void {
+		const doc = bar.doc;
+		// The safe area (inside the notch and home bar), read with the info box's probe (styles.css: .sg-info-pop-safe)
+		const probe = doc.body.createDiv({ cls: 'sg-info-pop-safe' });
+		const safe = probe.getBoundingClientRect();
+		probe.remove();
+		const safeBottom = safe.height > 0 ? safe.bottom : bar.win.innerHeight;
+		const view = (bar.parentElement ?? bar).getBoundingClientRect();
+		// A tab in the background has no size: measure when it is shown again (onResize).
+		if (view.width === 0 || view.height === 0) return;
+		const viewBottom = view.bottom;
+		// Obsidian's floating bottom toolbar, by its name...
+		const overlayTops = Array.from(doc.querySelectorAll<HTMLElement>('.mobile-navbar, .mobile-toolbar'))
+			.map((el) => el.getBoundingClientRect())
+			.filter((r) => r.width > 0 && r.height > 0)
+			.map((r) => r.top);
+		// ...and, whatever it is called, the one thing that really sits over the bottom of the bar:
+		// scanning up from the bottom, past the home-bar gap under a floating toolbar, to where the
+		// first cover ends. Short-lived things (drawer, menus, tooltips, popovers) never count.
+		const barRect = bar.getBoundingClientRect();
+		const ignore = '.modal-container, .menu, .notice-container, .suggestion-container, .workspace-drawer, .tooltip, .popover, .sg-drag-ghost, .sg-touch-ghost';
+		const STEP = 4;
+		const GAP_UNDER_TOOLBAR = 64; // room for the home bar between a floating toolbar and the edge
+		const covered = (x: number, y: number): boolean => {
+			const hit = doc.elementFromPoint(x, y);
+			return !!hit && !this.contentEl.contains(hit) && !hit.closest(ignore);
+		};
+		for (const fx of [0.25, 0.5, 0.75]) {
+			const x = barRect.left + barRect.width * fx;
+			let coverTop: number | null = null;
+			for (let y = viewBottom - 2; y > viewBottom - MAX_BOTTOM_LIFT; y -= STEP) {
+				if (covered(x, y)) coverTop = y;
+				else if (coverTop !== null || y < viewBottom - GAP_UNDER_TOOLBAR) break;
+			}
+			if (coverTop !== null) overlayTops.push(coverTop - STEP); // the cover starts within this step
+		}
+		bar.setCssProps({ '--sg-select-bar-lift': `${bottomClearance(viewBottom, safeBottom, overlayTops)}px` });
 	}
 
 	private clearCardSelection(): void {
-		if (this.selectedCardId) {
-			this.contentEl.querySelector<HTMLElement>(`[data-card-id="${this.selectedCardId}"]`)
-				?.classList.remove('sg-card--selected');
-			this.selectedCardId = null;
-		}
+		this.selectionAnchorId = null;
+		this.setSelection([], null);
+	}
+
+	/** True for a click that picks cards (Ctrl/Cmd or Shift held) rather than folding a card out. */
+	private isSelectionClick(e: MouseEvent): boolean {
+		return e.shiftKey || (Platform.isMacOS ? e.metaKey : e.ctrlKey);
 	}
 
 	/** Move keyboard selection focus to the nearest occupied cell in the given direction. Does NOT move the card. */
@@ -4836,6 +5088,94 @@ export class StorygridView extends ItemView {
 			else if (dir === 'ArrowLeft')  c--;
 			else if (dir === 'ArrowRight') c++;
 		}
+	}
+
+	// ─── Several cards moved together ─────────────────────────────────────────
+
+	/** Picked cards still on this grid (a deleted card drops out); the focus and phone picking follow. */
+	private pruneSelection(): void {
+		if (!this.gridData || this.selectedCardIds.size === 0) return;
+		const live = new Set(this.gridData.cards.map((c) => c.id));
+		const before = this.selectedCardIds.size;
+		for (const id of [...this.selectedCardIds]) if (!live.has(id)) this.selectedCardIds.delete(id);
+		if (this.selectedCardIds.size === before) return;
+		if (this.selectedCardId === null || !this.selectedCardIds.has(this.selectedCardId)) {
+			this.selectedCardId = [...this.selectedCardIds].pop() ?? null;
+		}
+		if (this.selectionAnchorId !== null && !live.has(this.selectionAnchorId)) this.selectionAnchorId = this.selectedCardId;
+		if (this.selectedCardIds.size === 0) this.phoneSelecting = false;
+		this.updateSelectionBar();
+	}
+
+	/** The picked cards that move with this one, or null for an ordinary one-card move (fewer than two picked). */
+	private dragGroupFor(cardId: string | null): string[] | null {
+		if (!this.gridData || cardId === null || !this.selectedCardIds.has(cardId)) return null;
+		const live = new Set(this.gridData.cards.map((c) => c.id));
+		const ids = [...this.selectedCardIds].filter((id) => live.has(id));
+		return ids.length > 1 ? ids : null;
+	}
+
+	/** The shift (rows, columns) that takes `card` to `cell`, cut back so the whole selection stays on the grid. */
+	private groupOffsetTo(card: SceneCard, cell: HTMLElement | null): { dRow: number; dCol: number } {
+		if (!this.gridData || !cell) return { dRow: 0, dCol: 0 };
+		const rows = sortByOrder(this.gridData.rows);
+		const cols = sortByOrder(this.gridData.columns);
+		const fromR = rows.findIndex((r) => r.id === card.rowId);
+		const fromC = cols.findIndex((c) => c.id === card.colId);
+		const toR = rows.findIndex((r) => r.id === cell.getAttribute('data-row-id'));
+		const toC = cols.findIndex((c) => c.id === cell.getAttribute('data-col-id'));
+		if (fromR < 0 || fromC < 0 || toR < 0 || toC < 0) return { dRow: 0, dCol: 0 };
+		return clampGroupOffset(this.gridData, this.selectedCardIds, toR - fromR, toC - fromC);
+	}
+
+	/** The cells the selected cards would land in for this shift. */
+	private groupLandingCells(ids: string[], off: { dRow: number; dCol: number }): HTMLElement[] {
+		if (!this.gridData || (off.dRow === 0 && off.dCol === 0)) return [];
+		const group = new Set(ids);
+		return planGroupMove(this.gridData, group, off.dRow, off.dCol)
+			.filter((m) => group.has(m.cardId))
+			.map((m) => this.contentEl.querySelector<HTMLElement>(`td[data-row-id="${m.toRowId}"][data-col-id="${m.toColId}"]`))
+			.filter((td): td is HTMLElement => !!td);
+	}
+
+	/**
+	 * Move the selected cards together by (dRow, dCol): their shape kept, stopped
+	 * at the grid edge, cards in the way taking the spots they left. Saved, and
+	 * kept in the Activity history with Undo.
+	 */
+	private commitGroupMove(ids: string[], dRow: number, dCol: number): void {
+		if (!this.gridData) return;
+		const group = new Set(ids);
+		const moves = planGroupMove(this.gridData, group, dRow, dCol);
+		if (moves.length) {
+			this.gridData = replayCellMoves(this.gridData, moves, 'redo').grid;
+			this.scheduleSave();
+		}
+		this.renderGridOnly();
+		// Re-mark and re-focus the selection on the redrawn cards (focus keeps the keys working)
+		this.setSelection(this.selectedCardIds, this.selectedCardId);
+		if (!moves.length) return;
+		for (const m of moves) {
+			if (group.has(m.cardId)) {
+				this.contentEl.querySelector<HTMLElement>(`.sg-card[data-card-id="${m.cardId}"]`)?.addClass('sg-card--just-dropped');
+			}
+		}
+		// A grid from a newer Plotverk is never saved, so its moves can't be undone later either.
+		if (this._newerFile) return;
+		const count = moves.filter((m) => group.has(m.cardId)).length;
+		runSafely(this.plugin.gridMoves.record(this.filePath, this.gridData, count, moves));
+	}
+
+	/** Undo / Redo of a recorded group move (notice or Activity history) while this grid is open. */
+	replayGroupMove(gridId: string, moves: CellMove[], direction: 'undo' | 'redo'): { done: number; left: number } | null {
+		if (!this.gridData || this.gridData.id !== gridId || this._newerFile) return null;
+		const out = replayCellMoves(this.gridData, moves, direction);
+		if (out.done) {
+			this.gridData = out.grid;
+			this.renderGridOnly();
+			this.scheduleSave();
+		}
+		return { done: out.done, left: out.left };
 	}
 
 	/** Physically relocate the selected card to the adjacent cell (Ctrl/Cmd+Arrow). */
