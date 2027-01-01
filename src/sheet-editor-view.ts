@@ -117,7 +117,16 @@ export function isSheetOpenInEditor(app: App, sheetPath: string): boolean {
 	return findSheetEditorLeaf(app, sheetPath) !== null;
 }
 
-function leafIsOpen(app: App, leaf: WorkspaceLeaf): boolean {
+/** Screens an open sheet editor goes back to and saves into (a new sheet is linked to the card it was made for). */
+export function leavesAwaitingSheetEditor(app: App): Set<WorkspaceLeaf> {
+	const out = new Set<WorkspaceLeaf>();
+	for (const leaf of app.workspace.getLeavesOfType(VIEW_TYPE_SHEET_EDITOR)) {
+		if (leaf.view instanceof SheetEditorView && leaf.view.returnTo) out.add(leaf.view.returnTo);
+	}
+	return out;
+}
+
+export function leafIsOpen(app: App, leaf: WorkspaceLeaf): boolean {
 	let found = false;
 	app.workspace.iterateAllLeaves((l) => { if (l === leaf) found = true; });
 	return found;
@@ -137,7 +146,7 @@ export class SheetEditorView extends ItemView {
 	private kind: EntityKind | null = null;
 	private projectRoot: string | null = null;
 	private form: EntitySheetForm | null = null;
-	private returnTo: WorkspaceLeaf | null = null;
+	returnTo: WorkspaceLeaf | null = null;
 	/** Save, or Cancel / Discard in the form: the tab is closing on purpose, nothing to rescue. */
 	private done = false;
 	/** An existing sheet: how to notice it changing elsewhere and reload it. */

@@ -29,6 +29,7 @@ import { prepareSheetEdit } from './entities/sheet-edit';
 import { writableTemplatesFor } from './entities/start-mode';
 import { TextPromptModal, ConfirmModal } from './modals/prompt-modal';
 import { openOrReveal } from './utils/workspace';
+import { wantsNewTab } from './utils/screen-leaf';
 import { isSafetyNetPath } from './utils/safety-paths';
 import { renderSetupSheet } from './setups/setup-sheet';
 import { SETUP_KIND, readSetup, setupDescription } from './setups/setup-store';
@@ -121,8 +122,8 @@ interface Appearance {
 
 /** Where an entry page was opened from: a Social Maps tab (and which of its two tabs), or the Dashboard. */
 export type CodexOrigin =
-	| { leaf: WorkspaceLeaf; tab: SocialMapsTab }
-	| { leaf: WorkspaceLeaf; dashboard: true };
+	| { leaf: WorkspaceLeaf; projectRoot: string; tab: SocialMapsTab; saved?: Record<string, unknown> }
+	| { leaf: WorkspaceLeaf; projectRoot: string; dashboard: true };
 
 /**
  * The Codex — a per-project worldbuilding hub.
@@ -263,6 +264,11 @@ export class StorygridCodexView extends ItemView {
 		this.register(onPathMove((move) => {
 			if (this.projectRoot !== null) this.projectRoot = movedRoot(this.projectRoot, move) ?? this.projectRoot;
 			if (this.detailPath !== null) this.detailPath = movedPath(this.detailPath, move) ?? this.detailPath;
+			if (this.origin) {
+				// "Back to …" follows the folder; what Social Maps showed may hold old paths, so it starts fresh.
+				const root = movedRoot(this.origin.projectRoot, move);
+				this.origin = { ...this.origin, projectRoot: root ?? this.origin.projectRoot, ...('tab' in this.origin ? { saved: undefined } : {}) };
+			}
 			this._projectsDirty = true;
 		}));
 
@@ -654,22 +660,22 @@ export class StorygridCodexView extends ItemView {
 
 		// Came from Social Maps? Offer the way back — unless that tab has been closed since.
 		const origin = this.origin;
-		if (origin && 'tab' in origin && this.plugin.isSocialMapsLeafOpen(origin.leaf)) {
+		if (origin && 'tab' in origin && this.plugin.canReturnToOrigin(origin)) {
 			const label = t(origin.tab === 'tree' ? 'codex.detail.backToStoryTree' : 'codex.detail.backToConnectionsMap');
 			band.addClass('sg-detail-band--has-origin');
 			const backToMaps = band.createEl('button', { cls: 'sg-detail-back sg-detail-back--origin', title: label });
 			setPhosphorIcon(backToMaps.createSpan(), 'arrow-left', '‹');
 			backToMaps.createSpan({ text: label });
-			backToMaps.addEventListener('click', () => this.plugin.returnToSocialMaps(origin.leaf, origin.tab));
+			backToMaps.addEventListener('click', () => runSafely(this.plugin.returnToOrigin(origin)));
 		}
 		// Came from the Dashboard (a Setups line)? Offer the way back while it is open.
-		if (origin && 'dashboard' in origin && this.plugin.isDashboardLeafOpen(origin.leaf)) {
+		if (origin && 'dashboard' in origin && this.plugin.canReturnToOrigin(origin)) {
 			const label = t('codex.detail.backToDashboard');
 			band.addClass('sg-detail-band--has-origin');
 			const backToDash = band.createEl('button', { cls: 'sg-detail-back sg-detail-back--origin', title: label });
 			setPhosphorIcon(backToDash.createSpan(), 'arrow-left', '‹');
 			backToDash.createSpan({ text: label });
-			backToDash.addEventListener('click', () => void this.app.workspace.revealLeaf(origin.leaf));
+			backToDash.addEventListener('click', () => runSafely(this.plugin.returnToOrigin(origin)));
 		}
 
 		// Arrived by clicking a relationship chip: back to the entry it was on.
@@ -709,7 +715,7 @@ export class StorygridCodexView extends ItemView {
 			const treeBtn = band.createEl('button', { cls: 'sg-detail-action sg-detail-action--tree' });
 			setPhosphorIcon(treeBtn.createSpan(), 'tree-structure', '⌥');
 			treeBtn.createSpan({ text: t('codex.detail.viewFamilyTree') });
-			treeBtn.addEventListener('click', () => void this.plugin.openFamilyTree(projectRoot, file.path));
+			treeBtn.addEventListener('click', (e) => void this.plugin.openFamilyTree(projectRoot, file.path, wantsNewTab(e)));
 		}
 
 		// A character with family on either sheet: open the Family tree focused on them.
@@ -719,7 +725,7 @@ export class StorygridCodexView extends ItemView {
 			const personBtn = band.createEl('button', { cls: 'sg-detail-action sg-detail-action--tree' });
 			setPhosphorIcon(personBtn.createSpan(), 'tree-structure', '⌥');
 			personBtn.createSpan({ text: t('codex.detail.viewFamilyTree') });
-			personBtn.addEventListener('click', () => void this.plugin.openPersonFamilyTree(projectRoot, file.path));
+			personBtn.addEventListener('click', (e) => void this.plugin.openPersonFamilyTree(projectRoot, file.path, wantsNewTab(e)));
 			personBtn.hide();
 			void this.hasFamilyInProject(projectRoot, file.path).then((yes) => { if (yes) personBtn.show(); });
 		}
@@ -730,7 +736,7 @@ export class StorygridCodexView extends ItemView {
 			const factionBtn = band.createEl('button', { cls: 'sg-detail-action sg-detail-action--tree' });
 			setPhosphorIcon(factionBtn.createSpan(), 'users-three', '⌥');
 			factionBtn.createSpan({ text: t('codex.detail.viewFactionTree') });
-			factionBtn.addEventListener('click', () => void this.plugin.openFactionTree(projectRoot, file.path));
+			factionBtn.addEventListener('click', (e) => void this.plugin.openFactionTree(projectRoot, file.path, wantsNewTab(e)));
 		}
 
 		const editBtn = band.createEl('button', { cls: 'sg-detail-action sg-detail-action--primary', text: t('codex.detail.edit') });
@@ -855,12 +861,12 @@ export class StorygridCodexView extends ItemView {
 					row.setAttribute('tabindex', '0');
 					row.createSpan({ cls: 'sg-detail-appearance-col', text: a.columnLabel || a.gridName });
 					row.createSpan({ cls: 'sg-detail-appearance-title', text: a.cardTitle });
-					const openGrid = () => {
+					const openGrid = (e: MouseEvent | KeyboardEvent) => {
 						const g = this.app.vault.getAbstractFileByPath(a.gridPath);
-						if (g instanceof TFile) runSafely(this.plugin.openGridFile(g));
+						if (g instanceof TFile) runSafely(this.plugin.openGridFile(g, wantsNewTab(e)));
 					};
 					row.addEventListener('click', openGrid);
-					row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') openGrid(); });
+					row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') openGrid(e); });
 				}
 			}
 		}
@@ -2570,7 +2576,7 @@ export class StorygridCodexView extends ItemView {
 					badge.addEventListener('click', (e) => {
 						e.stopPropagation();
 						const file = this.app.vault.getAbstractFileByPath(appearances[0].gridPath);
-						if (file instanceof TFile) runSafely(this.plugin.openGridFile(file));
+						if (file instanceof TFile) runSafely(this.plugin.openGridFile(file, wantsNewTab(e)));
 					});
 				}
 			}
@@ -2699,7 +2705,7 @@ export class StorygridCodexView extends ItemView {
 				badge.addEventListener('click', (e) => {
 					e.stopPropagation();
 					const file = this.app.vault.getAbstractFileByPath(appearances[0].gridPath);
-					if (file instanceof TFile) runSafely(this.plugin.openGridFile(file));
+					if (file instanceof TFile) runSafely(this.plugin.openGridFile(file, wantsNewTab(e)));
 				});
 			}
 		}

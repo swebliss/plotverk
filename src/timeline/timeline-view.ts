@@ -166,6 +166,21 @@ export class TimelineView extends ItemView {
 	// ── Load & save ───────────────────────────────────────────────────────────
 
 	async loadTimeline(filePath: string): Promise<void> {
+		// This tab is switching to another timeline: save the open one first, under its own
+		// name, and drop it. A save still waiting would otherwise write it into the other file.
+		if (this.filePath && this.filePath !== filePath && this.timelineData) {
+			try {
+				await this.flushSave();
+			} catch (err) {
+				// Not saved: stay on this timeline, so its last edits are not lost.
+				reportError(err);
+				return;
+			}
+			// A refresh still waiting must not redraw without its timeline.
+			this.controller?.unmount();
+			this.controller = null;
+			this.timelineData = null;
+		}
 		this.filePath = filePath;
 		const file = this.app.vault.getAbstractFileByPath(filePath);
 		if (!(file instanceof TFile)) {
@@ -177,12 +192,15 @@ export class TimelineView extends ItemView {
 		}
 		try {
 			const raw = await this.app.vault.read(file);
+			// Another timeline was opened in this tab while this one was being read: that one wins.
+			if (this.filePath !== filePath) return;
 			this.timelineData = JSON.parse(raw) as TimelineData;
 			this._newerFile = isFromNewerPlotverk((this.timelineData as { version?: unknown }).version);
 			this._saveRefusedWarned = false;
 			if (this._newerFile) new Notice(t('safety.newerFile', { name: file.basename }), 15000);
 			this.renderAll();
 		} catch {
+			if (this.filePath !== filePath) return;
 			new Notice('Plotverk: This timeline file is corrupted.');
 			this.timelineData = null;
 			this.renderCorruptedState(file.name);

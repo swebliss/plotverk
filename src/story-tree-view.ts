@@ -4,6 +4,7 @@ import { getCodexKindOrder, getKindSpec } from './entities/entity-kinds';
 import { createEntityFile, findCodexScopes, StoryProject } from './entities/entity-manager';
 import { parseEntityDocument } from './entities/entity-parse';
 import { openSheetEditor } from './sheet-editor-view';
+import { wantsNewTab } from './utils/screen-leaf';
 import { followRootMoves, pathMoveMark } from './utils/project-move';
 import { GROUP_KINDS, RelEntity, RelationshipType, buildCustomRegistry, buildRelationGraph, fieldsToRelationSections, groupRoleOf, parseRelationLines, relationChoices } from './utils/relations';
 import { buildTreeData, layoutTreeBlocks, restrictTreeData, computeUnions, coupleStatus, CoupleStatus, initialsOf, isFamilyGroup, lifeFactsFromFields, wrapName, LifeFacts, TreeBlock, TreeMode, TreeData, TreeEdge, TreeNode, TreeNote, TreePosition } from './utils/story-tree';
@@ -492,7 +493,7 @@ export class StoryTreeController {
 		const actions = wrap.createDiv({ cls: 'sg-st-empty-actions' });
 		this.renderAddCharacterButton(actions, 'sg-st-empty-cta');
 		const btn = actions.createEl('button', { cls: 'sg-st-empty-cta sg-st-empty-cta--quiet', text: 'Open the Codex' });
-		btn.addEventListener('click', () => void this.plugin.openCodex(this.scopeRoot));
+		btn.addEventListener('click', (e) => void this.plugin.openCodex(this.scopeRoot, undefined, { newTab: wantsNewTab(e) }));
 	}
 
 	private renderAddCharacterButton(parent: HTMLElement, cls: string): void {

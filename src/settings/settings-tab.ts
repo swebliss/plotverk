@@ -258,6 +258,18 @@ export class StorygridSettingsTab extends PluginSettingTab {
 			);
 
 		new Setting(startSec)
+			.setName(t('settings.general.sameTab.name'))
+			.setDesc(t('settings.general.sameTab.desc'))
+			.addToggle((tg) =>
+				tg
+					.setValue(this.plugin.settings.switchScreensInSameTab ?? false)
+					.onChange(async (v) => {
+						this.plugin.settings.switchScreensInSameTab = v;
+						await this.plugin.saveSettings();
+					})
+			);
+
+		new Setting(startSec)
 			.setName(t('settings.general.openDashboard.name'))
 			.setDesc(t('settings.general.openDashboard.desc'))
 			.addToggle((tg) =>

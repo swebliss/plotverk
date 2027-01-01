@@ -46,6 +46,8 @@ export const es: LocaleDict = {
 	'settings.general.look.desc': 'La apariencia propia de Plotverk está diseñada para la aplicación. Seguir tu tema de Obsidian integra Plotverk en tu bóveda, pero algunos temas y configuraciones deforman Plotverk y pueden hacerlo más difícil de usar.',
 	'settings.general.look.plotverk': 'Apariencia propia de Plotverk',
 	'settings.general.look.obsidian': 'Seguir mi tema de Obsidian',
+	'settings.general.sameTab.name': 'Cambiar de pantalla en la misma pestaña',
+	'settings.general.sameTab.desc': 'Una pantalla de Plotverk se abre en lugar de la que estabas usando, y no en una pestaña nueva. Tus escenas, notas y pestañas fijadas nunca se reemplazan. Para abrir una pantalla en una pestaña nueva, haz Ctrl+clic en ella (Cmd+clic en un Mac).',
 	'settings.general.openDashboard.name': 'Abrir el Resumen al iniciar',
 	'settings.general.openDashboard.desc': 'Abre el Resumen automáticamente cuando se inicia Obsidian.',
 	'settings.general.authorName.name': 'Nombre del autor',

@@ -1,4 +1,5 @@
 import { App, TFile, OpenViewState } from 'obsidian';
+import { leafStateString } from './live-views';
 
 /**
  * Open a file in a new tab, or reveal the existing leaf if the file is
@@ -11,6 +12,8 @@ export async function openOrReveal(app: App, file: TFile, options?: OpenViewStat
 		// MarkdownView, canvas view, etc. all expose .view.file
 		const view = leaf.view as { file?: TFile | null };
 		if (view?.file?.path === file.path) existing = leaf;
+		// A note tab Obsidian hasn't loaded since startup holds a placeholder: its saved state still names the note.
+		else if (leaf.getViewState().type === 'markdown' && leafStateString(leaf, 'file') === file.path) existing = leaf;
 	});
 	if (existing) {
 		void app.workspace.revealLeaf(existing);

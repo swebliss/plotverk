@@ -3,6 +3,8 @@ import { movedRoot, onPathMove } from './utils/project-move';
 import { ItemView, WorkspaceLeaf, Platform, ViewStateResult, TAbstractFile, TFile } from 'obsidian';
 import type StorygridPlugin from './main';
 import { onSettingsChanged, runCommandById } from './utils/obsidian-internals';
+import { openOrReveal } from './utils/workspace';
+import { wantsNewTab } from './utils/screen-leaf';
 import { setPhosphorIcon } from './utils/icons';
 import { renderScreenTitle } from './ui/top-bar';
 import { t } from './i18n';
@@ -788,7 +790,7 @@ if (projects.length > 1) {
 			variant: 'resume' | 'codex',
 			icon: string, fallback: string,
 			title: string, sub: string,
-			onClick: () => void,
+			onClick: (newTab: boolean) => void,
 		): void => {
 			const card = wrap.createEl('button', { cls: `sg-dash-action-card sg-dash-action-card--${variant}` });
 			const iconWrap = card.createDiv({ cls: 'sg-dash-action-card-icon' });
@@ -796,7 +798,7 @@ if (projects.length > 1) {
 			const text = card.createDiv({ cls: 'sg-dash-action-card-text' });
 			text.createDiv({ cls: 'sg-dash-action-card-title', text: title });
 			text.createDiv({ cls: 'sg-dash-action-card-sub', text: sub });
-			card.addEventListener('click', onClick);
+			card.addEventListener('click', (evt) => onClick(wantsNewTab(evt)));
 		};
 
 		const intent = (this.plugin.settings.intent ?? null);
@@ -813,10 +815,10 @@ if (projects.length > 1) {
 			const latest = allRecent[0];
 			if (latest) {
 				makeCard('codex', 'globe', '◆', t('dashboard.action.continueBuilding'), latest.name,
-					() => void this.plugin.openCodex(project.rootPath, latest.file.path));
+					(newTab) => void this.plugin.openCodex(project.rootPath, latest.file.path, { newTab }));
 			} else {
 				makeCard('codex', 'globe', '◆', t('dashboard.action.openCodex'), t('dashboard.action.codexSubDefault'),
-					() => void this.plugin.openCodex(project.rootPath));
+					(newTab) => void this.plugin.openCodex(project.rootPath, undefined, { newTab }));
 			}
 			this.promotedAction = 'codex';
 			return;
@@ -829,11 +831,7 @@ if (projects.length > 1) {
 
 		if (recentScene) {
 			makeCard('resume', 'pen-nib', '✍', t('dashboard.action.resumeDraft'), recentScene.basename, () => {
-				runSafely((async () => {
-					const leaf = this.app.workspace.getLeaf('tab');
-					await leaf.openFile(recentScene);
-					void this.app.workspace.revealLeaf(leaf);
-				})());
+				runSafely(openOrReveal(this.app, recentScene));
 			});
 			this.promotedAction = null;
 			return;
@@ -846,7 +844,7 @@ if (projects.length > 1) {
 		// Plot Grid switched off: no grid card — the "Start Writing" card below takes its place.
 		if (this.plugin.settings.writingStyle === 'plotter' && recentGrid && this.plugin.isModuleOn('plotGrid')) {
 			makeCard('resume', 'squares-four', '◆', t('dashboard.action.openYourGrid'), recentGrid.basename,
-				() => void this.plugin.openGridFile(recentGrid));
+				(newTab) => void this.plugin.openGridFile(recentGrid, newTab));
 			this.promotedAction = 'plotGrid';
 			return;
 		}
@@ -1191,12 +1189,12 @@ if (projects.length > 1) {
 
 		const recentGrid = [...project.gridFiles].sort((a, b) => b.stat.mtime - a.stat.mtime)[0];
 
-		const tiles: Array<{ icon: string; fallback: string; label: string; onClick: () => void; moduleId?: ModuleId }> = [
+		const tiles: Array<{ icon: string; fallback: string; label: string; onClick: (newTab: boolean) => void; moduleId?: ModuleId }> = [
 			{
 				icon: 'squares-four', fallback: '◆',
 				label: t('dashboard.jump.plotGrid'),
-				onClick: () => {
-					if (recentGrid) void this.plugin.openGridFile(recentGrid);
+				onClick: (newTab) => {
+					if (recentGrid) void this.plugin.openGridFile(recentGrid, newTab);
 					else void this.plugin.createNewGrid();
 				},
 				moduleId: 'plotGrid',
@@ -1204,25 +1202,25 @@ if (projects.length > 1) {
 			{
 				icon: 'globe', fallback: '◆',
 				label: t('dashboard.jump.codex'),
-				onClick: () => void this.plugin.openCodex(project.rootPath),
+				onClick: (newTab) => void this.plugin.openCodex(project.rootPath, undefined, { newTab }),
 				moduleId: 'codex',
 			},
 			{
 				icon: 'clock', fallback: '◷',
 				label: t('dashboard.jump.activity'),
-				onClick: () => void this.plugin.openHistory(project.rootPath),
+				onClick: (newTab) => void this.plugin.openHistory(project.rootPath, newTab),
 				moduleId: 'history',
 			},
 			{
 				icon: 'graph-new', fallback: '⬡',
 				label: t('dashboard.jump.socialMaps'),
-				onClick: () => void this.plugin.openSocialMaps(undefined, project.rootPath),
+				onClick: (newTab) => void this.plugin.openSocialMaps(undefined, project.rootPath, { newTab }),
 				moduleId: 'socialMaps',
 			},
 			{
 				icon: 'git-commit', fallback: '◷',
 				label: t('dashboard.jump.timeline'),
-				onClick: () => void this.plugin.openOrCreateTimeline(project.rootPath),
+				onClick: (newTab) => void this.plugin.openOrCreateTimeline(project.rootPath, newTab),
 				moduleId: 'timeline',
 			},
 		];
@@ -1231,7 +1229,7 @@ if (projects.length > 1) {
 			if (tile.moduleId && !this.plugin.isModuleOn(tile.moduleId)) continue;
 			if (tile.moduleId && tile.moduleId === this.promotedAction) continue; // already a big action card
 			const btn = wrap.createEl('button', { cls: 'sg-dash-jump-tile' });
-			btn.addEventListener('click', tile.onClick);
+			btn.addEventListener('click', (evt) => tile.onClick(wantsNewTab(evt)));
 			const iconWrap = btn.createDiv({ cls: 'sg-dash-jump-icon' });
 			setPhosphorIcon(iconWrap, tile.icon, tile.fallback);
 			btn.createDiv({ cls: 'sg-dash-jump-label', text: tile.label });
@@ -1563,7 +1561,7 @@ if (projects.length > 1) {
 			sheets,
 			about,
 			places: this.plugin.setupPlaces,
-			openSheet: (file) => void this.plugin.openCodex(root, file.path, undefined, this.leaf),
+			openSheet: (file) => void this.plugin.openCodex(root, file.path, { fromDashboard: this.leaf }),
 			openBoard: () => void this.plugin.openSetupsBoard(root),
 		}).catch(reportError);
 	}

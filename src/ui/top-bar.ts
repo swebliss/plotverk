@@ -12,6 +12,7 @@ import {
 	setPhosphorIcon, DASHBOARD_ICON, GRID_VIEW_ICON, CODEX_ICON, CONNECTIONS_MAP_ICON, TIMELINE_ICON,
 } from '../utils/icons';
 import { runSafely } from '../utils/report-error';
+import { wantsNewTab } from '../utils/screen-leaf';
 
 export type ScreenId = 'dashboard' | 'grid' | 'codex' | 'socialMaps' | 'timeline';
 
@@ -51,14 +52,14 @@ export interface ScreenTitleOpts {
  * open this screen's story; Overview, Social Maps and Timeline follow the active
  * project (the Overview is the one place that changes it).
  */
-function openScreen(plugin: StorygridPlugin, id: ScreenId, opts: ScreenTitleOpts): void {
+function openScreen(plugin: StorygridPlugin, id: ScreenId, opts: ScreenTitleOpts, newTab: boolean): void {
 	const root = opts.scopeToProject ? opts.projectRoot : undefined;
 	switch (id) {
-		case 'dashboard': runSafely(plugin.openDashboard(root)); break;
-		case 'grid': runSafely(opts.gridFile ? plugin.openGridFile(opts.gridFile) : plugin.openCurrentGrid()); break;
-		case 'codex': runSafely(plugin.openCodex(opts.projectRoot)); break;
-		case 'socialMaps': runSafely(plugin.openSocialMaps(undefined, root)); break;
-		case 'timeline': runSafely(plugin.openOrCreateTimeline(root)); break;
+		case 'dashboard': runSafely(plugin.openDashboard(root, newTab)); break;
+		case 'grid': runSafely(opts.gridFile ? plugin.openGridFile(opts.gridFile, newTab) : plugin.openCurrentGrid(newTab)); break;
+		case 'codex': runSafely(plugin.openCodex(opts.projectRoot, undefined, { newTab })); break;
+		case 'socialMaps': runSafely(plugin.openSocialMaps(undefined, root, { newTab })); break;
+		case 'timeline': runSafely(plugin.openOrCreateTimeline(root, newTab)); break;
 	}
 }
 
@@ -91,7 +92,7 @@ export function renderScreenTitle(bar: HTMLElement, plugin: StorygridPlugin, cur
 					item.setChecked(true);
 				} else {
 					item.setTitle(s.name());
-					item.onClick(() => openScreen(plugin, s.id, opts));
+					item.onClick((evt) => openScreen(plugin, s.id, opts, wantsNewTab(evt)));
 				}
 			});
 		}

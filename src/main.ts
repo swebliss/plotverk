@@ -24,6 +24,7 @@ import { WelcomeView, VIEW_TYPE_WELCOME } from './welcome-view';
 import { IntentView, VIEW_TYPE_INTENT } from './intent-view';
 import { StorygridDashboardView, VIEW_TYPE_DASHBOARD, ensureDashboard } from './dashboard-view';
 import { liveViews, loadedView, leafStateString } from './utils/live-views';
+import { ScreenTabs, wantsNewTab } from './utils/screen-leaf';
 import { writeProjectMirror, syncProjectMirrors, scheduleProjectMirror, flushProjectMirrors, rekeyScheduledMirrors, holdProjectMirrors, releaseProjectMirrors } from './utils/project-data-store';
 import { announcePathMove, applyPathMove, onPathMove, gridRootMove, movedRoot, rebasePath, widenUnseenMove, type PathMove } from './utils/project-move';
 import { loadSampleStory } from './sample/load-sample';
@@ -57,7 +58,7 @@ import { isModuleEnabled, migrateEnabledModules, LEGACY_INTENT_MAP, type ModuleI
 import { StorygridSettingsTab } from './settings/settings-tab';
 import { NewGridModal } from './modals/new-grid-modal';
 import { registerEntityModalPlugin } from './modals/entity-modal';
-import { SheetEditorView, VIEW_TYPE_SHEET_EDITOR, closeLeftoverSheetTabs, followMoveInUnopenedSheetTabs, isSheetOpenInEditor, setSheetEditorUnloading } from './sheet-editor-view';
+import { SheetEditorView, VIEW_TYPE_SHEET_EDITOR, closeLeftoverSheetTabs, followMoveInUnopenedSheetTabs, isSheetOpenInEditor, leafIsOpen, leavesAwaitingSheetEditor, setSheetEditorUnloading } from './sheet-editor-view';
 import { GridScopeModal, wizardText } from './modals/grid-scope-modal';
 import { GridPickerModal } from './modals/grid-picker-modal';
 import { getTemplateById, guideColumnLabel } from './templates/story-templates';
@@ -160,6 +161,16 @@ export default class StorygridPlugin extends Plugin {
 	private _activeFilePath: string | null = null;
 	/** The Codex tab the writer used last — the Codex button brings this one back. */
 	private _lastCodexLeaf: WorkspaceLeaf | null = null;
+	/** Where a screen that isn't open yet opens: a new tab, or in place of another screen (the "same tab" setting). */
+	private screenTabs = new ScreenTabs({
+		app: this.app,
+		sameTab: () => this.settings.switchScreensInSameTab === true,
+		screenTypes: new Set([
+			VIEW_TYPE_DASHBOARD, VIEW_TYPE_STORYGRID, VIEW_TYPE_CODEX, VIEW_TYPE_SOCIAL_MAPS, VIEW_TYPE_TIMELINE, VIEW_TYPE_HISTORY,
+		]),
+		// An open sheet editor saves back into the screen it was opened from.
+		keep: () => leavesAwaitingSheetEditor(this.app),
+	});
 	/** Set while openCodex is making a brand-new Codex tab, so a double-click doesn't make two. */
 	private _codexOpening: Promise<WorkspaceLeaf> | null = null;
 	/** Last applied extension state — skip the expensive editor reconfigure when unchanged */
@@ -218,15 +229,15 @@ export default class StorygridPlugin extends Plugin {
 	 */
 	renderQuickLaunchRow(container: HTMLElement, where: 'top' | 'panel', gridFile?: TFile, omit: readonly QuickLinkKey[] = []): void {
 		const show = (key: QuickLinkKey) => !omit.includes(key) && this.quickLinkVisible(key, where);
-		const defs: Array<{ key: QuickLinkKey; icon: string; fallback: string; label: string; onClick: () => void }> = [
+		const defs: Array<{ key: QuickLinkKey; icon: string; fallback: string; label: string; onClick: (newTab: boolean) => void }> = [
 			// Emma's order (2026-11-26), same as the Plot Grid toolbar: Dashboard,
 			// Plot Grid, Codex, Social Maps, then Timeline.
-			{ key: 'dashboard', icon: DASHBOARD_ICON, fallback: '▦', label: 'Open Overview', onClick: () => void this.openDashboard() },
-			{ key: 'grid', icon: GRID_VIEW_ICON, fallback: '▦', label: 'Open Plot Grid', onClick: () => gridFile ? void this.openGridFile(gridFile) : void this.openCurrentGrid() },
+			{ key: 'dashboard', icon: DASHBOARD_ICON, fallback: '▦', label: 'Open Overview', onClick: (newTab) => void this.openDashboard(undefined, newTab) },
+			{ key: 'grid', icon: GRID_VIEW_ICON, fallback: '▦', label: 'Open Plot Grid', onClick: (newTab) => gridFile ? void this.openGridFile(gridFile, newTab) : void this.openCurrentGrid(newTab) },
 			// The row knows its grid: open that story's Codex, not the last-opened one.
-			{ key: 'codex', icon: CODEX_ICON, fallback: '◎', label: 'Open Codex', onClick: () => void this.openCodex(gridFile ? projectRootFromGridPath(gridFile.path) : undefined) },
-			{ key: 'connectionsMap', icon: CONNECTIONS_MAP_ICON, fallback: '⬡', label: 'Open Social Maps', onClick: () => void this.openSocialMaps() },
-			{ key: 'timeline', icon: TIMELINE_ICON, fallback: '📅', label: 'Open Timeline', onClick: () => void this.openOrCreateTimeline() },
+			{ key: 'codex', icon: CODEX_ICON, fallback: '◎', label: 'Open Codex', onClick: (newTab) => void this.openCodex(gridFile ? projectRootFromGridPath(gridFile.path) : undefined, undefined, { newTab }) },
+			{ key: 'connectionsMap', icon: CONNECTIONS_MAP_ICON, fallback: '⬡', label: 'Open Social Maps', onClick: (newTab) => void this.openSocialMaps(undefined, undefined, { newTab }) },
+			{ key: 'timeline', icon: TIMELINE_ICON, fallback: '📅', label: 'Open Timeline', onClick: (newTab) => void this.openOrCreateTimeline(undefined, newTab) },
 		];
 		let firstBtn: HTMLElement | null = null;
 		for (const def of defs) {
@@ -235,7 +246,7 @@ export default class StorygridPlugin extends Plugin {
 			setPhosphorIcon(btn, def.icon, def.fallback);
 			btn.setAttribute('aria-label', def.label);
 			btn.setAttribute('title', def.label);
-			btn.addEventListener('click', def.onClick);
+			btn.addEventListener('click', (evt) => def.onClick(wantsNewTab(evt)));
 			if (!firstBtn) firstBtn = btn;
 		}
 		// One-time nudge, the first time this row appears anywhere.
@@ -492,7 +503,10 @@ export default class StorygridPlugin extends Plugin {
 		}));
 
 		if (this.settings.openDashboardOnStartup) {
-			this.app.workspace.onLayoutReady(() => void this.openDashboard());
+			this.app.workspace.onLayoutReady(() => {
+				// In its own tab, also with "Switch screens in the same tab": it must not replace a screen left open last time.
+				void this.openDashboard(undefined, true);
+			});
 		}
 
 		// Register the planet icon so Menu.addItem().setIcon('sg-planet') works
@@ -611,6 +625,7 @@ export default class StorygridPlugin extends Plugin {
 
 		this.registerEvent(this.app.workspace.on('active-leaf-change', (leaf) => {
 			this._activeFilePath = this.app.workspace.getActiveFile()?.path ?? null;
+			if (leaf) this.screenTabs.noteUse(leaf);
 			if (leaf?.view.getViewType() === VIEW_TYPE_CODEX) this._lastCodexLeaf = leaf;
 			// Clicking a Plot Grid tab makes its story the current one, so the
 			// Codex (and every other "open" button) follows the grid in front of
@@ -1251,13 +1266,13 @@ export default class StorygridPlugin extends Plugin {
 
 		const show = (key: QuickLinkKey) => this.quickLinkVisible(key, 'top');
 
-		const defs: Array<{ key: QuickLinkKey; icon: string; fallback: string; label: string; onClick: () => void }> = [
+		const defs: Array<{ key: QuickLinkKey; icon: string; fallback: string; label: string; onClick: (newTab: boolean) => void }> = [
 			// Same order as renderQuickLaunchRow and the Plot Grid toolbar.
-			{ key: 'dashboard',      icon: DASHBOARD_ICON,       fallback: '▦', label: 'Open Overview',        onClick: () => void this.openDashboard() },
-			{ key: 'grid',           icon: GRID_VIEW_ICON,        fallback: '▦', label: 'Open Plot Grid',        onClick: () => void this.openCurrentGrid() },
-			{ key: 'codex',          icon: CODEX_ICON,            fallback: '◎', label: 'Open Codex',      onClick: () => void this.openCodex() },
-			{ key: 'connectionsMap', icon: CONNECTIONS_MAP_ICON, fallback: '⬡', label: 'Open Social Maps', onClick: () => void this.openSocialMaps() },
-			{ key: 'timeline',       icon: TIMELINE_ICON,         fallback: '📅', label: 'Open Timeline',   onClick: () => void this.openOrCreateTimeline() },
+			{ key: 'dashboard',      icon: DASHBOARD_ICON,       fallback: '▦', label: 'Open Overview',        onClick: (newTab) => void this.openDashboard(undefined, newTab) },
+			{ key: 'grid',           icon: GRID_VIEW_ICON,        fallback: '▦', label: 'Open Plot Grid',        onClick: (newTab) => void this.openCurrentGrid(newTab) },
+			{ key: 'codex',          icon: CODEX_ICON,            fallback: '◎', label: 'Open Codex',      onClick: (newTab) => void this.openCodex(undefined, undefined, { newTab }) },
+			{ key: 'connectionsMap', icon: CONNECTIONS_MAP_ICON, fallback: '⬡', label: 'Open Social Maps', onClick: (newTab) => void this.openSocialMaps(undefined, undefined, { newTab }) },
+			{ key: 'timeline',       icon: TIMELINE_ICON,         fallback: '📅', label: 'Open Timeline',   onClick: (newTab) => void this.openOrCreateTimeline(undefined, newTab) },
 		];
 
 		let insertAfter: HTMLElement = tabHeaderEl;
@@ -1267,7 +1282,7 @@ export default class StorygridPlugin extends Plugin {
 			btn.className = 'clickable-icon sg-sidebar-tab-btn';
 			btn.setAttribute('aria-label', def.label);
 			setPhosphorIcon(btn, def.icon, def.fallback);
-			btn.addEventListener('click', def.onClick);
+			btn.addEventListener('click', (evt) => def.onClick(wantsNewTab(evt)));
 			insertAfter.insertAdjacentElement('afterend', btn);
 			insertAfter = btn;
 			this._sidebarTabBtns.push(btn);
@@ -1275,13 +1290,13 @@ export default class StorygridPlugin extends Plugin {
 	}
 
 	/** Open the grid for the active project (as reflected by the Writers Panel); fall back to the picker. */
-	async openCurrentGrid(): Promise<void> {
+	async openCurrentGrid(newTab = false): Promise<void> {
 		const outline = await loadedView(this.app.workspace.getLeavesOfType(VIEW_TYPE_OUTLINE)[0], StorygridOutlineView);
 		const file = outline?.getCurrentGridFile();
 		if (file) {
-			await this.openGridFile(file);
+			await this.openGridFile(file, newTab);
 		} else {
-			await this.openGridPicker();
+			await this.openGridPicker(newTab);
 		}
 	}
 
@@ -1781,22 +1796,22 @@ export default class StorygridPlugin extends Plugin {
 
 		// ── Group 1: Destinations ──────────────────────────────────────────
 		menu.addItem((i) => i.setTitle(t('hub.dashboard')).setIcon('sg-chart-bar')
-			.onClick(() => void this.openDashboard()));
+			.onClick((e) => void this.openDashboard(undefined, wantsNewTab(e))));
 		if (this.isModuleOn('codex')) {
 			menu.addItem((i) => i.setTitle(t('hub.codex')).setIcon('sg-globe')
-				.onClick(() => this.openCodex()));
+				.onClick((e) => this.openCodex(undefined, undefined, { newTab: wantsNewTab(e) })));
 		}
 		if (this.isModuleOn('plotGrid')) {
 			menu.addItem((i) => i.setTitle(t('hub.plotGrid')).setIcon('sg-squares-four')
-				.onClick(() => this.openOrCreateGrid()));
+				.onClick((e) => this.openOrCreateGrid(wantsNewTab(e))));
 		}
 		if (this.isModuleOn('socialMaps')) {
 			menu.addItem((i) => i.setTitle(t('hub.socialMaps')).setIcon('sg-graph')
-				.onClick(() => void this.openSocialMaps()));
+				.onClick((e) => void this.openSocialMaps(undefined, undefined, { newTab: wantsNewTab(e) })));
 		}
 		if (this.isModuleOn('timeline')) {
 			menu.addItem((i) => i.setTitle(t('hub.timeline')).setIcon('sg-git-commit')
-				.onClick(() => void this.openOrCreateTimeline()));
+				.onClick((e) => void this.openOrCreateTimeline(undefined, wantsNewTab(e))));
 		}
 		menu.addSeparator();
 
@@ -1936,7 +1951,7 @@ export default class StorygridPlugin extends Plugin {
 	 * Open (or reveal) the Codex. Optionally focused on a specific
 	 * project root folder — e.g. when invoked from a grid's toolbar.
 	 */
-	async openDashboard(projectRoot?: string): Promise<void> {
+	async openDashboard(projectRoot?: string, newTab = false): Promise<void> {
 		const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE_DASHBOARD)[0];
 		const view = await loadedView(existing, StorygridDashboardView);
 		if (existing && view) {
@@ -1948,11 +1963,10 @@ export default class StorygridPlugin extends Plugin {
 			?? (this.settings.activeProjectRoot || undefined)
 			?? findProjects(this.app)[0]?.rootPath
 			?? '';
-		const leaf = this.app.workspace.getLeaf('tab');
-		await leaf.setViewState({
+		const leaf = await this.screenTabs.open({
 			type: VIEW_TYPE_DASHBOARD,
 			state: { projectRoot: root },
-		});
+		}, newTab);
 		void this.app.workspace.revealLeaf(leaf);
 	}
 
@@ -2158,8 +2172,12 @@ export default class StorygridPlugin extends Plugin {
 		).open();
 	}
 
-	/** Open the merged Social Maps view (Connections Map + Story Tree tabs), scoped to the active book/series. No tab given = the tab last used (the Story Tree the first time). */
-	async openSocialMaps(requestedTab?: SocialMapsTab, scopeRoot?: string): Promise<void> {
+	/**
+	 * Open the merged Social Maps view (Connections Map + Story Tree tabs), scoped to the active book/series.
+	 * No tab given = the tab last used (the Story Tree the first time).
+	 * `opts.saved`: what the view showed before it was replaced (person in focus, picked groups), for a fresh one to start from.
+	 */
+	async openSocialMaps(requestedTab?: SocialMapsTab, scopeRoot?: string, opts: { newTab?: boolean; saved?: Record<string, unknown> } = {}): Promise<void> {
 		const tab: SocialMapsTab = requestedTab ?? (this.settings.socialMapsLastTab === 'map' ? 'map' : 'tree');
 		const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE_SOCIAL_MAPS)[0];
 		if (existing) {
@@ -2170,10 +2188,9 @@ export default class StorygridPlugin extends Plugin {
 			void this.app.workspace.revealLeaf(existing);
 			return;
 		}
-		const leaf = this.app.workspace.getLeaf('tab');
 		// No root given = the view follows the Dashboard's active project itself.
 		const scope = scopeRoot !== undefined ? { scopeRoot, explicitScope: true } : {};
-		await leaf.setViewState({ type: VIEW_TYPE_SOCIAL_MAPS, active: true, state: { activeTab: tab, ...scope } });
+		const leaf = await this.screenTabs.open({ type: VIEW_TYPE_SOCIAL_MAPS, active: true, state: { ...opts.saved, activeTab: tab, ...scope } }, opts.newTab);
 		void this.app.workspace.revealLeaf(leaf);
 	}
 
@@ -2188,7 +2205,7 @@ export default class StorygridPlugin extends Plugin {
 	}
 
 	/** Open the project's Story Timeline, creating `Timeline.timeline` in the project root on first use. */
-	async openOrCreateTimeline(scopeRoot?: string): Promise<void> {
+	async openOrCreateTimeline(scopeRoot?: string, newTab = false): Promise<void> {
 		const root = scopeRoot ?? this.resolveActiveRoot();
 		// Reuse any .timeline already sitting in the project root (a project may
 		// have named its own, e.g. "History of Saltmarch.timeline") rather than
@@ -2217,8 +2234,7 @@ export default class StorygridPlugin extends Plugin {
 			void this.app.workspace.revealLeaf(existing);
 			return;
 		}
-		const leaf = this.app.workspace.getLeaf('tab');
-		await leaf.setViewState({ type: VIEW_TYPE_TIMELINE, state: { filePath } });
+		const leaf = await this.screenTabs.open({ type: VIEW_TYPE_TIMELINE, state: { filePath } }, newTab);
 		void this.app.workspace.revealLeaf(leaf);
 	}
 
@@ -2428,7 +2444,7 @@ export default class StorygridPlugin extends Plugin {
 	}
 
 	/** Open (or reveal) the Activity / History view. */
-	async openHistory(projectRoot?: string): Promise<void> {
+	async openHistory(projectRoot?: string, newTab = false): Promise<void> {
 		const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE_HISTORY)[0];
 		const view = await loadedView(existing, StorygridHistoryView);
 		if (existing && view) {
@@ -2437,8 +2453,9 @@ export default class StorygridPlugin extends Plugin {
 			return;
 		}
 		const root = projectRoot ?? this.settings.activeProjectRoot ?? findProjects(this.app)[0]?.rootPath ?? '';
-		const leaf = existing ?? this.app.workspace.getLeaf('tab');
-		await leaf.setViewState({ type: VIEW_TYPE_HISTORY, active: true, state: { projectRoot: root } });
+		const state = { type: VIEW_TYPE_HISTORY, active: true, state: { projectRoot: root } };
+		if (existing) await existing.setViewState(state);
+		const leaf = existing ?? await this.screenTabs.open(state, newTab);
 		void this.app.workspace.revealLeaf(leaf);
 	}
 
@@ -2471,12 +2488,20 @@ export default class StorygridPlugin extends Plugin {
 		})(this.app).open();
 	}
 
-	async openCodex(projectRoot?: string, detailPath?: string, fromTab?: SocialMapsTab, fromDashboard?: WorkspaceLeaf): Promise<void> {
+	async openCodex(projectRoot?: string, detailPath?: string, opts: { fromTab?: SocialMapsTab; fromDashboard?: WorkspaceLeaf; newTab?: boolean } = {}): Promise<void> {
 		// Resolve the authoritative project once, up front, so the Codex never
 		// flashes a stale/wrong project (e.g. the alphabetically-first one) before
 		// correcting itself. Priority: explicit arg → the one active root every
 		// view shares (resolveActiveRoot).
 		const root = projectRoot || this.resolveActiveRoot();
+
+		// Remember which Social Maps leaf (and tab) or Overview the writer came from, so the
+		// entry page can offer a way back. Read first: opening the Codex may replace that screen.
+		const { fromTab, fromDashboard, newTab } = opts;
+		const socialLeaf = fromTab ? this.app.workspace.getLeavesOfType(VIEW_TYPE_SOCIAL_MAPS)[0] : undefined;
+		const origin: CodexOrigin | undefined = fromTab && socialLeaf
+			? { leaf: socialLeaf, tab: fromTab, projectRoot: root, saved: socialLeaf.getViewState().state }
+			: fromDashboard ? { leaf: fromDashboard, dashboard: true, projectRoot: root } : undefined;
 
 		// Writers may keep several Codex tabs open side by side: reuse the one
 		// used last (or any), never close the others.
@@ -2487,11 +2512,7 @@ export default class StorygridPlugin extends Plugin {
 		if (!targetLeaf) {
 			// A second click while the first is still making the tab waits for that tab.
 			if (!this._codexOpening) {
-				const opening = (async () => {
-					const leaf = this.app.workspace.getLeaf('tab');
-					await leaf.setViewState({ type: VIEW_TYPE_CODEX, state: { projectRoot: root } });
-					return leaf;
-				})();
+				const opening = this.screenTabs.open({ type: VIEW_TYPE_CODEX, state: { projectRoot: root } }, newTab);
 				this._codexOpening = opening;
 				const clear = () => { if (this._codexOpening === opening) this._codexOpening = null; };
 				opening.then(clear, clear);
@@ -2513,12 +2534,6 @@ export default class StorygridPlugin extends Plugin {
 		// before doing anything else — clears old content in the same tick.
 		await view.showProject(root);
 		if (detailPath) {
-			// Remember which Social Maps leaf (and tab) the writer came from, so the
-			// entry page can offer a way back. Only when that leaf is open right now.
-			const socialLeaf = fromTab ? this.app.workspace.getLeavesOfType(VIEW_TYPE_SOCIAL_MAPS)[0] : undefined;
-			const origin: CodexOrigin | undefined = fromTab && socialLeaf
-				? { leaf: socialLeaf, tab: fromTab }
-				: fromDashboard ? { leaf: fromDashboard, dashboard: true } : undefined;
 			await view.openEntityDetail(detailPath, origin);
 		} else {
 			view.goHome();
@@ -2554,45 +2569,53 @@ export default class StorygridPlugin extends Plugin {
 		const file = this.app.vault.getAbstractFileByPath(path);
 		if (!(file instanceof TFile)) return;
 		if (this.entityIndex.getAllEntities().some((e) => e.file.path === path)) {
-			await this.openCodex(projectRoot, path, fromTab);
+			await this.openCodex(projectRoot, path, { fromTab });
 		} else {
 			await openOrReveal(this.app, file);
 		}
 	}
 
-	/** True while `leaf` is still an open Dashboard tab (it may have been closed since). */
-	isDashboardLeafOpen(leaf: WorkspaceLeaf): boolean {
-		return this.app.workspace.getLeavesOfType(VIEW_TYPE_DASHBOARD).includes(leaf);
+	/** True while the tab a Codex page was opened from still shows that screen (it may have been closed or replaced since). */
+	private isOriginOpen(origin: CodexOrigin): boolean {
+		return this.app.workspace.getLeavesOfType('tab' in origin ? VIEW_TYPE_SOCIAL_MAPS : VIEW_TYPE_DASHBOARD).includes(origin.leaf);
 	}
 
-	/** True while `leaf` is still an open Social Maps tab (it may have been closed since). */
-	isSocialMapsLeafOpen(leaf: WorkspaceLeaf): boolean {
-		return this.app.workspace.getLeavesOfType(VIEW_TYPE_SOCIAL_MAPS).includes(leaf);
+	/**
+	 * Whether the Codex offers "Back to …": the screen is still in its tab, or (with
+	 * "Switch screens in the same tab") another screen took that tab over. Not once the tab is closed.
+	 */
+	canReturnToOrigin(origin: CodexOrigin): boolean {
+		return this.isOriginOpen(origin)
+			|| (this.settings.switchScreensInSameTab === true && leafIsOpen(this.app, origin.leaf));
 	}
 
-	/** Codex "Back to …" button: bring the Social Maps tab it came from back to the front, on the same tab. */
-	returnToSocialMaps(leaf: WorkspaceLeaf, tab: SocialMapsTab): void {
-		if (!this.isSocialMapsLeafOpen(leaf)) return;
-		if (leaf.view instanceof SocialMapsView) leaf.view.switchTo(tab);
-		void this.app.workspace.revealLeaf(leaf);
+	/** Codex "Back to …" button: bring the screen it came from to the front, or open it again when its tab was replaced. */
+	async returnToOrigin(origin: CodexOrigin): Promise<void> {
+		if (this.isOriginOpen(origin)) {
+			if ('tab' in origin && origin.leaf.view instanceof SocialMapsView) origin.leaf.view.switchTo(origin.tab);
+			await this.app.workspace.revealLeaf(origin.leaf);
+		} else if (this.canReturnToOrigin(origin)) {
+			if ('tab' in origin) await this.openSocialMaps(origin.tab, origin.projectRoot, { saved: origin.saved });
+			else await this.openDashboard(origin.projectRoot);
+		}
 	}
 
 	/** Codex "View family tree" on a Bloodline entry: the Story Tree's family view, showing only the families tied to it. */
-	async openFamilyTree(scopeRoot: string, bloodlinePath: string): Promise<void> {
-		await this.openScopedTree(scopeRoot, { mode: 'family', focusPath: '', bloodlinePath, factionPath: '' });
+	async openFamilyTree(scopeRoot: string, bloodlinePath: string, newTab = false): Promise<void> {
+		await this.openScopedTree(scopeRoot, { mode: 'family', focusPath: '', bloodlinePath, factionPath: '' }, newTab);
 	}
 
 	/** Codex "View faction tree" on a faction entry: the Story Tree's faction hierarchy, showing only that faction. */
-	async openFactionTree(scopeRoot: string, factionPath: string): Promise<void> {
-		await this.openScopedTree(scopeRoot, { mode: 'faction', focusPath: '', bloodlinePath: '', factionPath });
+	async openFactionTree(scopeRoot: string, factionPath: string, newTab = false): Promise<void> {
+		await this.openScopedTree(scopeRoot, { mode: 'faction', focusPath: '', bloodlinePath: '', factionPath }, newTab);
 	}
 
 	/** Codex "View family tree" on a character: the Family tree focused on them, their family around them. */
-	async openPersonFamilyTree(scopeRoot: string, personPath: string): Promise<void> {
-		await this.openScopedTree(scopeRoot, { mode: 'family', focusPath: personPath, bloodlinePath: '', factionPath: '' });
+	async openPersonFamilyTree(scopeRoot: string, personPath: string, newTab = false): Promise<void> {
+		await this.openScopedTree(scopeRoot, { mode: 'family', focusPath: personPath, bloodlinePath: '', factionPath: '' }, newTab);
 	}
 
-	private async openScopedTree(scopeRoot: string, tree: Record<string, unknown>): Promise<void> {
+	private async openScopedTree(scopeRoot: string, tree: Record<string, unknown>, newTab: boolean): Promise<void> {
 		const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE_SOCIAL_MAPS)[0];
 		await existing?.loadIfDeferred?.();
 		if (existing && existing.view instanceof SocialMapsView) {
@@ -2600,8 +2623,9 @@ export default class StorygridPlugin extends Plugin {
 			void this.app.workspace.revealLeaf(existing);
 			return;
 		}
-		const leaf = existing ?? this.app.workspace.getLeaf('tab');
-		await leaf.setViewState({ type: VIEW_TYPE_SOCIAL_MAPS, active: true, state: { activeTab: 'tree', scopeRoot, explicitScope: true, tree } });
+		const state = { type: VIEW_TYPE_SOCIAL_MAPS, active: true, state: { activeTab: 'tree', scopeRoot, explicitScope: true, tree } };
+		if (existing) await existing.setViewState(state);
+		const leaf = existing ?? await this.screenTabs.open(state, newTab);
 		void this.app.workspace.revealLeaf(leaf);
 	}
 
@@ -3114,12 +3138,12 @@ export default class StorygridPlugin extends Plugin {
 
 	// ─── Grid opening and creation ────────────────────────────────────────────
 
-	async openOrCreateGrid(): Promise<void> {
+	async openOrCreateGrid(newTab = false): Promise<void> {
 		const grids = this.findAllGridFiles();
 		if (grids.length === 0) {
 			await this.createNewGrid();
 		} else {
-			await this.openGridPicker();
+			await this.openGridPicker(newTab);
 		}
 	}
 
@@ -3232,7 +3256,7 @@ export default class StorygridPlugin extends Plugin {
 		}
 	}
 
-	async openGridPicker(): Promise<void> {
+	async openGridPicker(newTab = false): Promise<void> {
 		const grids = this.findAllGridFiles();
 		if (grids.length === 0) {
 			// No grids exist yet — go straight to the wizard
@@ -3241,7 +3265,7 @@ export default class StorygridPlugin extends Plugin {
 		}
 		new GridPickerModal(
 			this.app,
-			(file: TFile) => { runSafely(this.openGridFile(file)); },
+			(file: TFile) => { runSafely(this.openGridFile(file, newTab)); },
 			() => { runSafely(this.createNewGrid()); }
 		).open();
 	}
@@ -3269,7 +3293,7 @@ export default class StorygridPlugin extends Plugin {
 		look(15);
 	}
 
-	async openGridFile(file: TFile): Promise<void> {
+	async openGridFile(file: TFile, newTab = false): Promise<void> {
 		// Saved state, not leaf.view: a not-yet-loaded tab of this grid must be
 		// found too, or a second tab of the same grid opens.
 		const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE_STORYGRID).find(
@@ -3281,11 +3305,10 @@ export default class StorygridPlugin extends Plugin {
 			return;
 		}
 
-		const leaf = this.app.workspace.getLeaf('tab');
-		await leaf.setViewState({
+		const leaf = await this.screenTabs.open({
 			type: VIEW_TYPE_STORYGRID,
 			state: { filePath: file.path },
-		});
+		}, newTab);
 		void this.app.workspace.revealLeaf(leaf);
 	}
 }

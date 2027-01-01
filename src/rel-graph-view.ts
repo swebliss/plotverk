@@ -3,6 +3,7 @@ import type StorygridPlugin from './main';
 import { getCodexKindOrder } from './entities/entity-kinds';
 import { findCodexScopes, StoryProject } from './entities/entity-manager';
 import { parseEntityDocument } from './entities/entity-parse';
+import { wantsNewTab } from './utils/screen-leaf';
 import { buildGraphData, legendEntries, bareEdgeCount, isCollapsibleMutualPair, nodesWithinDegrees, membersOfGroups, GraphNode, GraphData, GraphEdge, GraphEntityInput } from './utils/graph-data';
 import { buildCustomRegistry, fieldsToRelationSections, findHierarchyLoops, LineStyle } from './utils/relations';
 import { edgeGeometry, dashArrayFor, needsRoundCap, intensityStops } from './utils/edge-style';
@@ -507,7 +508,7 @@ export class RelGraphController {
 		});
 
 		const btn = wrap.createEl('button', { cls: 'sg-rg-empty-cta', text: 'Open the Codex' });
-		btn.addEventListener('click', () => void this.plugin.openCodex(this.scopeRoot));
+		btn.addEventListener('click', (e) => void this.plugin.openCodex(this.scopeRoot, undefined, { newTab: wantsNewTab(e) }));
 	}
 
 	private renderAll(preserveView = false): void {

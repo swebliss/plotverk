@@ -46,6 +46,8 @@ export const fr: LocaleDict = {
 	'settings.general.look.desc': 'L’apparence propre à Plotverk est conçue pour l’application. Suivre votre thème Obsidian fond Plotverk dans votre coffre, mais certains thèmes et configurations déforment Plotverk et peuvent le rendre plus difficile à utiliser.',
 	'settings.general.look.plotverk': 'Apparence propre à Plotverk',
 	'settings.general.look.obsidian': 'Suivre mon thème Obsidian',
+	'settings.general.sameTab.name': 'Changer d’écran dans le même onglet',
+	'settings.general.sameTab.desc': 'Un écran de Plotverk s’ouvre à la place de celui que vous utilisiez, et non dans un nouvel onglet. Vos scènes, vos notes et vos onglets épinglés ne sont jamais remplacés. Pour ouvrir un écran dans un nouvel onglet, faites Ctrl+clic dessus (Cmd+clic sur Mac).',
 	'settings.general.openDashboard.name': 'Ouvrir la Vue d’ensemble au démarrage',
 	'settings.general.openDashboard.desc': 'Ouvre automatiquement la Vue d’ensemble au démarrage d\'Obsidian.',
 	'settings.general.authorName.name': 'Nom de l\'auteur',

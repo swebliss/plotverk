@@ -1,4 +1,5 @@
 import { SceneCard, CardStatus } from '../grid-data';
+import { takeSpacelessWords } from './spaceless-words';
 
 /**
  * Pure statistics helpers for the Dashboard (no Obsidian imports so
@@ -18,7 +19,8 @@ export function countWords(text: string): number {
 		.replace(/\[\[([^\]]+)\]\]/g, '$1')
 		.replace(/`[^`]*`/g, ' ')
 		.replace(/[#>*_=~]/g, ' ');
-	return body.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+	const { count, rest } = takeSpacelessWords(body);
+	return count + rest.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
 }
 
 // ─── Day keys and goal windows ───────────────────────────────────────────────

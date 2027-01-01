@@ -1,6 +1,7 @@
 import { CompileStepConfig, CompileWorkflowSettings, generateId } from '../grid-data';
 import { stripSheetPlanning } from '../entities/entity-parse';
 import { stripAnchors } from '../setups/anchors';
+import { takeSpacelessWords } from './spaceless-words';
 
 /**
  * Longform-style compile: turn the Writers Panel outline tree into a single
@@ -41,7 +42,8 @@ const SETUP_TAG_WORD = /(^|\s)\^pv-[a-z0-9]{6}(?![A-Za-z0-9-])/g;
 /** Rough prose word count — markdown punctuation doesn't inflate the number. */
 export function countWords(text: string): number {
 	const cleaned = text.replace(SETUP_TAG_WORD, ' ').replace(/[#*_>`[\]|]+/g, ' ');
-	return cleaned.split(/\s+/).filter((w) => /[^\s\-—–.,!?:;'"()]/.test(w)).length;
+	const { count, rest } = takeSpacelessWords(cleaned);
+	return count + rest.split(/\s+/).filter((w) => /[^\s\-—–.,!?:;'"()]/.test(w)).length;
 }
 
 // ─── Compile steps (Longform-style, user-composable) ─────────────────────────

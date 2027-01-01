@@ -1,3 +1,4 @@
+import { wantsNewTab } from './utils/screen-leaf';
 import { plotverkEvents } from './utils/plotverk-events';
 import { followRootMoves, movedPath, onPathMove, pathMoveMark } from './utils/project-move';
 import { ItemView, WorkspaceLeaf, TFile, TFolder, TAbstractFile, Notice, Menu, Platform, MarkdownView, ViewStateResult } from 'obsidian';
@@ -1840,7 +1841,7 @@ export class StorygridOutlineView extends ItemView {
 		setPhosphorIcon(dashLink.createSpan({ cls: 'sg-outline-tab-icon' }), DASHBOARD_ICON, '◆');
 		dashLink.createSpan({ text: i18n('outline.dashboard.openFull') });
 		dashLink.setAttribute('aria-label', i18n('outline.dashboard.openFullAria'));
-		dashLink.addEventListener('click', () => { runSafely(this.plugin.openDashboard(projectRoot)); });
+		dashLink.addEventListener('click', (e) => { runSafely(this.plugin.openDashboard(projectRoot, wantsNewTab(e))); });
 
 		if (!this.plugin.isSprintActive()) {
 			const sprintBtn = btnGroup.createEl('button', { cls: 'sg-outline-dash-btn' });
@@ -2091,7 +2092,7 @@ export class StorygridOutlineView extends ItemView {
 		setPhosphorIcon(codexIcon, CODEX_ICON, '◆');
 		codexLink.createSpan({ text: i18n('outline.world.openCodex') });
 		codexLink.setAttribute('aria-label', i18n('outline.world.openCodexAria'));
-		codexLink.addEventListener('click', () => { runSafely(this.plugin.openCodex(projectRoot)); });
+		codexLink.addEventListener('click', (e) => { runSafely(this.plugin.openCodex(projectRoot, undefined, { newTab: wantsNewTab(e) })); });
 		codexLink.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') runSafely(this.plugin.openCodex(projectRoot)); });
 
 const list = body.createDiv({ cls: 'sg-outline-list' });

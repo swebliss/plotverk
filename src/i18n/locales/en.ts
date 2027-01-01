@@ -46,6 +46,8 @@ export const en: LocaleDict = {
 	'settings.general.look.desc': "Plotverk's own look is designed for the app. Following your Obsidian theme makes Plotverk blend into your vault, but some themes and set-ups distort Plotverk and can make it harder to use.",
 	'settings.general.look.plotverk': "Plotverk's own look",
 	'settings.general.look.obsidian': 'Follow my Obsidian theme',
+	'settings.general.sameTab.name': 'Switch screens in the same tab',
+	'settings.general.sameTab.desc': 'A Plotverk screen opens in place of the one you were using, instead of in a new tab. Your scenes, notes and pinned tabs are never replaced. To open a screen in a new tab, Ctrl-click it (Cmd-click on a Mac).',
 	'settings.general.openDashboard.name': 'Open Overview on startup',
 	'settings.general.openDashboard.desc': 'Open the Overview automatically when Obsidian starts.',
 	'settings.general.authorName.name': 'Author name',

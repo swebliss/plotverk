@@ -434,6 +434,8 @@ export interface StorygridSettings {
 	sprintHistory?: SprintRecord[];
 	/** Collapsed Writing-tab sections, keyed by `${gridPath}::${groupId}`. Created lazily. */
 	outlineCollapsedGroups?: Record<string, boolean>;
+	/** A Plotverk screen that isn't open yet replaces the one in use instead of opening a new tab. Off unless true. */
+	switchScreensInSameTab?: boolean;
 	/** Open the Dashboard automatically when Obsidian starts. */
 	openDashboardOnStartup?: boolean;
 	/** Story setup has asked "Open your Dashboard when Obsidian starts?" (either answer) — never ask again. */

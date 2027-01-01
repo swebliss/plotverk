@@ -1,4 +1,4 @@
-import type { App, Editor, EventRef, Events, Workspace, WorkspaceLeaf } from 'obsidian';
+import type { App, Editor, EventRef, Events, ViewState, Workspace, WorkspaceLeaf } from 'obsidian';
 import type { EditorView } from '@codemirror/view';
 
 /**
@@ -31,4 +31,24 @@ export function leafTabHeader(leaf: WorkspaceLeaf | undefined): HTMLElement | un
 /** The CodeMirror view behind an Obsidian editor (editor.cm, not public API). */
 export function editorView(editor: Editor | undefined): EditorView | undefined {
 	return (editor as unknown as { cm?: EditorView } | undefined)?.cm;
+}
+
+/** One step of a tab's back/forward history (not public API). */
+export interface LeafHistoryState {
+	state?: ViewState;
+}
+
+interface LeafWithHistory {
+	getHistoryState?: () => LeafHistoryState;
+	history?: { pushState?: (state: LeafHistoryState) => void };
+}
+
+/** What a tab shows now, in the form its back arrow remembers. Undefined when Obsidian doesn't offer it. */
+export function leafHistoryState(leaf: WorkspaceLeaf): LeafHistoryState | undefined {
+	return (leaf as unknown as LeafWithHistory).getHistoryState?.();
+}
+
+/** Let the tab's back arrow return to `state`. Does nothing when Obsidian doesn't offer it. */
+export function pushLeafHistory(leaf: WorkspaceLeaf, state: LeafHistoryState): void {
+	(leaf as unknown as LeafWithHistory).history?.pushState?.(state);
 }
