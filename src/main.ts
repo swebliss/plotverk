@@ -1,5 +1,6 @@
 import { plotverkEvents } from './utils/plotverk-events';
 import { Plugin, WorkspaceLeaf, PaneType, TFile, TFolder, TAbstractFile, Notice, setIcon, addIcon, Menu, FuzzySuggestModal, FuzzyMatch, MarkdownView, App, Platform, editorInfoField } from 'obsidian';
+import { offerToSyncPlotverkFiles } from './ui/sync-notice';
 import { EditorView } from '@codemirror/view';
 import { openOrReveal } from './utils/workspace';
 import { reportError, runSafely } from './utils/report-error';
@@ -424,6 +425,9 @@ export default class StorygridPlugin extends Plugin {
 			this.startStep(t('safety.part.mentions'), () => this.aliasFollow.seed());
 			void this.buildManuscriptWordCache();
 			void this.stampMissingEntityIds();
+			// Obsidian Sync reads its own settings a moment after the vault is ready.
+			const timer = window.setTimeout(() => offerToSyncPlotverkFiles(this.app), 8000);
+			this.register(() => window.clearTimeout(timer));
 		});
 		// Waiting word counts are written before Obsidian quits or the phone app goes to the background.
 		// Obsidian waits for the quit save only when it is handed over as a task.

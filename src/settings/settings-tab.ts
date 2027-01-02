@@ -1,4 +1,5 @@
 import { App, Notice, PluginSettingTab, Setting, TFolder, type SettingDefinitionItem } from 'obsidian';
+import { setSyncPlotverkFiles, syncCarriesPlotverkFiles } from '../utils/obsidian-sync';
 import { runSafely } from '../utils/report-error';
 import type StorygridPlugin from '../main';
 import { getAllTemplates } from '../templates/story-templates';
@@ -268,6 +269,19 @@ export class StorygridSettingsTab extends PluginSettingTab {
 						await this.plugin.saveSettings();
 					})
 			);
+
+		// Obsidian's own switch, so it is read live and only shown where this vault is synced.
+		const synced = syncCarriesPlotverkFiles(this.app);
+		if (synced !== null) {
+			new Setting(startSec)
+				.setName(t('settings.general.syncFiles.name'))
+				.setDesc(t('settings.general.syncFiles.desc'))
+				.addToggle((tg) =>
+					tg.setValue(synced).onChange((v) => {
+						if (!setSyncPlotverkFiles(this.app, v)) new Notice(t('sync.notice.failed'), 12000);
+					})
+				);
+		}
 
 		new Setting(startSec)
 			.setName(t('settings.general.openDashboard.name'))

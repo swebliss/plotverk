@@ -1,4 +1,5 @@
-import { App, ItemView, WorkspaceLeaf, TFile } from 'obsidian';
+import { App, ItemView, WorkspaceLeaf, TFile, Platform } from 'obsidian';
+import { isMainPress } from './utils/pointer-drag';
 import type StorygridPlugin from './main';
 import { getCodexKindOrder } from './entities/entity-kinds';
 import { findCodexScopes, StoryProject } from './entities/entity-manager';
@@ -1177,7 +1178,7 @@ export class RelGraphController {
 		});
 
 		g.addEventListener('pointerdown', (e: PointerEvent) => {
-			if (e.pointerType === 'mouse' && e.button !== 0) return;
+			if (e.pointerType === 'mouse' && !isMainPress(e, Platform.isMacOS)) return;
 			// Don't stopPropagation — svg pointerdown must also fire to call setPointerCapture
 			this.draggingNodeId = node.path;
 			this.dragStartClientX = e.clientX;
@@ -1255,7 +1256,7 @@ export class RelGraphController {
 		}, { passive: false });
 
 		svg.addEventListener('pointerdown', (e: PointerEvent) => {
-			if (e.pointerType === 'mouse' && e.button !== 0) return;
+			if (e.pointerType === 'mouse' && !isMainPress(e, Platform.isMacOS)) return;
 			svg.setPointerCapture(e.pointerId);
 			this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 

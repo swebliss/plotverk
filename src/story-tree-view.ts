@@ -1,4 +1,5 @@
-import { App, ItemView, WorkspaceLeaf, TFile, Menu, Notice } from 'obsidian';
+import { App, ItemView, WorkspaceLeaf, TFile, Menu, Notice, Platform } from 'obsidian';
+import { isMainPress } from './utils/pointer-drag';
 import type StorygridPlugin from './main';
 import { getCodexKindOrder, getKindSpec } from './entities/entity-kinds';
 import { createEntityFile, findCodexScopes, StoryProject } from './entities/entity-manager';
@@ -1526,7 +1527,7 @@ export class StoryTreeController {
 			}
 
 			g.addEventListener('pointerdown', (e: PointerEvent) => {
-				if (e.pointerType === 'mouse' && e.button !== 0) return;
+				if (e.pointerType === 'mouse' && !isMainPress(e, Platform.isMacOS)) return;
 				// A pinch is already active (e.g. a palm edge landing on a different
 				// node as a 3rd touch) — don't arm a tap that could fire once every
 				// finger eventually lifts. See bindSvgEvents for the rest of this guard.
@@ -1743,7 +1744,7 @@ export class StoryTreeController {
 		}, { passive: false });
 
 		svg.addEventListener('pointerdown', (e: PointerEvent) => {
-			if (e.pointerType === 'mouse' && e.button !== 0) return;
+			if (e.pointerType === 'mouse' && !isMainPress(e, Platform.isMacOS)) return;
 			svg.setPointerCapture(e.pointerId);
 			this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 

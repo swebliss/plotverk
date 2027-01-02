@@ -1,4 +1,5 @@
 import { App, EventRef, MarkdownView, Menu, Notice, Platform, TFile } from 'obsidian';
+import { isMainPress } from '../utils/pointer-drag';
 import type StorygridPlugin from '../main';
 import { TimelineData, TimelineRange, Plotline, LineStyle, StoryDate, createPlotline, remapTimelinePath } from './timeline-data';
 import { storyDateToAbsoluteDay, absoluteDayToStoryDate, serializeStoryDate, parseStoryDate, formatStoryDate } from './calendar';
@@ -1095,7 +1096,7 @@ export class TimelineController {
 		}, { passive: false });
 
 		svg.addEventListener('pointerdown', (e: PointerEvent) => {
-			if (e.pointerType === 'mouse' && e.button !== 0) return;
+			if (e.pointerType === 'mouse' && !isMainPress(e, Platform.isMacOS)) return;
 			svg.setPointerCapture(e.pointerId);
 			this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 

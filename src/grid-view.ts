@@ -1,6 +1,7 @@
 ﻿import { ItemView, WorkspaceLeaf, TFile, Notice, Menu, MarkdownRenderer, setTooltip, Platform, ViewStateResult } from 'obsidian';
 // Imported as `i18n`, not `t`: several callbacks in this file already bind `t` as a
 // tag/card parameter, and a shadowed translator fails silently rather than loudly.
+import { cancelPointerDrag, isMainPress, startPointerDrag } from './utils/pointer-drag';
 import { t as i18n } from './i18n';
 import { setPhosphorIcon, CODEX_ICON, DASHBOARD_ICON, CONNECTIONS_MAP_ICON } from './utils/icons';
 import { renderScreenTitle } from './ui/top-bar';
@@ -375,6 +376,7 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 		// An Undo toast outlives the view; once closed it must not write this view's old copy of the grid back to disk.
 		this._viewOpen = false;
 		this._undoPool = [];
+		cancelPointerDrag();
 		// Remove our view class so it can't linger if Obsidian recycles this
 		// container for another view (e.g. a normal markdown note) — otherwise
 		// our scoped CSS would bleed onto that document.
@@ -2124,16 +2126,10 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 		// Drag aborted by the browser (e.g. gesture claimed for scrolling) —
 		// restore everything without committing a move.
 		const onPointerCancel = () => {
-			doc.removeEventListener('pointermove',   onPointerMove);
-			doc.removeEventListener('pointerup',     onPointerUp);
-			doc.removeEventListener('pointercancel', onPointerCancel);
 			cleanup();
 		};
 
 		const onPointerUp = (e: PointerEvent) => {
-			doc.removeEventListener('pointermove',   onPointerMove);
-			doc.removeEventListener('pointerup',     onPointerUp);
-			doc.removeEventListener('pointercancel', onPointerCancel);
 
 			if (!isDragging) { cleanup(); return; }
 
@@ -2237,7 +2233,7 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 		};
 
 		el.addEventListener('pointerdown', (e) => {
-			if (e.button !== 0) return;                                       // left-click only
+			if (!isMainPress(e, Platform.isMacOS)) return; // left-click only
 			if (e.pointerType !== 'mouse') return; // touch uses the long-press system (bindTouchDrag)
 			if ((e.target as HTMLElement).closest('.sg-card-edit-btn, .sg-card-header button')) return;
 			e.preventDefault(); // prevent text selection on drag
@@ -2257,9 +2253,7 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 			const offInCardY = (tr.top  - cardRect.top ) + e.offsetY;
 			grabFracX = cardRect.width  ? Math.max(0, Math.min(1, offInCardX / cardRect.width))  : 0.5;
 			grabFracY = cardRect.height ? Math.max(0, Math.min(1, offInCardY / cardRect.height)) : 0.5;
-			doc.addEventListener('pointermove',   onPointerMove);
-			doc.addEventListener('pointerup',     onPointerUp);
-			doc.addEventListener('pointercancel', onPointerCancel);
+			startPointerDrag(doc, e.pointerType, { move: onPointerMove, up: onPointerUp, cancel: onPointerCancel });
 		});
 	}
 
@@ -2509,9 +2503,6 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 		};
 
 		const onPointerCancel = () => {
-			doc.removeEventListener('pointermove',   onPointerMove);
-			doc.removeEventListener('pointerup',     onPointerUp);
-			doc.removeEventListener('pointercancel', onPointerCancel);
 			if (rafId !== null) { window.cancelAnimationFrame(rafId); rafId = null; }
 			this.dragRowIndex = null;
 			this.dragType = null;
@@ -2523,9 +2514,6 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 		};
 
 		const onPointerUp = () => {
-			doc.removeEventListener('pointermove',   onPointerMove);
-			doc.removeEventListener('pointerup',     onPointerUp);
-			doc.removeEventListener('pointercancel', onPointerCancel);
 			if (rafId !== null) { window.cancelAnimationFrame(rafId); rafId = null; }
 
 			const toIndex = hoverIndex, didDrag = isDragging;
@@ -2550,7 +2538,7 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 		};
 
 		el.addEventListener('pointerdown', (e) => {
-			if (e.button !== 0) return;
+			if (!isMainPress(e, Platform.isMacOS)) return;
 			if (e.pointerType !== 'mouse') return; // header reorder is mouse-only for now
 			if (el.querySelector('.sg-header-label--editing')) return; // renaming: clicks place the cursor
 			const rect = el.getBoundingClientRect();
@@ -2558,9 +2546,7 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 			e.preventDefault();
 			startY = e.clientY; cursorY = e.clientY;
 			hoverIndex = rowIndex; lastHoverIndex = -1;
-			doc.addEventListener('pointermove',   onPointerMove);
-			doc.addEventListener('pointerup',     onPointerUp);
-			doc.addEventListener('pointercancel', onPointerCancel);
+			startPointerDrag(doc, e.pointerType, { move: onPointerMove, up: onPointerUp, cancel: onPointerCancel });
 		});
 	}
 
@@ -2660,9 +2646,6 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 		};
 
 		const onPointerCancel = () => {
-			doc.removeEventListener('pointermove',   onPointerMove);
-			doc.removeEventListener('pointerup',     onPointerUp);
-			doc.removeEventListener('pointercancel', onPointerCancel);
 			if (rafId !== null) { window.cancelAnimationFrame(rafId); rafId = null; }
 			this.dragColIndex = null;
 			this.dragType = null;
@@ -2674,9 +2657,6 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 		};
 
 		const onPointerUp = () => {
-			doc.removeEventListener('pointermove',   onPointerMove);
-			doc.removeEventListener('pointerup',     onPointerUp);
-			doc.removeEventListener('pointercancel', onPointerCancel);
 			if (rafId !== null) { window.cancelAnimationFrame(rafId); rafId = null; }
 
 			const toIndex = hoverIndex, didDrag = isDragging;
@@ -2700,7 +2680,7 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 		};
 
 		el.addEventListener('pointerdown', (e) => {
-			if (e.button !== 0) return;
+			if (!isMainPress(e, Platform.isMacOS)) return;
 			if (e.pointerType !== 'mouse') return; // header reorder is mouse-only for now
 			if (el.querySelector('.sg-header-label--editing')) return; // renaming: clicks place the cursor
 			const rect = el.getBoundingClientRect();
@@ -2708,9 +2688,7 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 			e.preventDefault();
 			startX = e.clientX; cursorX = e.clientX;
 			hoverIndex = colIndex; lastHoverIndex = -1;
-			doc.addEventListener('pointermove',   onPointerMove);
-			doc.addEventListener('pointerup',     onPointerUp);
-			doc.addEventListener('pointercancel', onPointerCancel);
+			startPointerDrag(doc, e.pointerType, { move: onPointerMove, up: onPointerUp, cancel: onPointerCancel });
 		});
 	}
 
@@ -2802,7 +2780,7 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 	private bindColEdgeResize(th: HTMLElement, col: GridColumn): void {
 		const handle = th.createDiv({ cls: 'sg-resize-handle sg-resize-handle--col' });
 		handle.addEventListener('pointerdown', (e) => {
-			if (e.button !== 0) return;
+			if (!isMainPress(e, Platform.isMacOS)) return;
 			this.startColResize(e, th, col);
 		});
 
@@ -2813,7 +2791,7 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 		th.addEventListener('mouseleave', () => { th.removeClass('sg-edge-col'); });
 
 		th.addEventListener('pointerdown', (e) => {
-			if (e.button !== 0) return;
+			if (!isMainPress(e, Platform.isMacOS)) return;
 			const rect = th.getBoundingClientRect();
 			if (e.clientX >= rect.right - this.edgeFor(e.pointerType)) {
 				this.startColResize(e, th, col);
@@ -2857,9 +2835,6 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 			window.cancelAnimationFrame(rafId);
 			th.classList.remove('sg-col-header--resizing');
 			doc.body.removeClass('sg-body-grabbing', 'sg-body-col-resize', 'sg-body-row-resize');
-			doc.removeEventListener('pointermove',   onMove);
-			doc.removeEventListener('pointerup',     onUp);
-			doc.removeEventListener('pointercancel', onSystemCancel);
 		};
 
 		const onSystemCancel = (): void => onCancel(true);
@@ -2908,20 +2883,18 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 			this.scheduleSave();
 		};
 
-		doc.addEventListener('pointermove',   onMove);
-		doc.addEventListener('pointerup',     onUp);
-		doc.addEventListener('pointercancel', onSystemCancel);
+		startPointerDrag(doc, e.pointerType, { move: onMove, up: onUp, cancel: onSystemCancel });
 	}
 
 	private bindRowEdgeResize(rowHeader: HTMLElement, row: GridRow, tr: HTMLElement): void {
 		const heightHandle = rowHeader.createDiv({ cls: 'sg-resize-handle sg-resize-handle--row-h' });
 		heightHandle.addEventListener('pointerdown', (e) => {
-			if (e.button !== 0) return;
+			if (!isMainPress(e, Platform.isMacOS)) return;
 			this.startRowHeightResize(e, rowHeader, row, tr);
 		});
 		const widthHandle = rowHeader.createDiv({ cls: 'sg-resize-handle sg-resize-handle--row-w' });
 		widthHandle.addEventListener('pointerdown', (e) => {
-			if (e.button !== 0) return;
+			if (!isMainPress(e, Platform.isMacOS)) return;
 			this.startRowWidthResize(e, rowHeader);
 		});
 
@@ -2935,7 +2908,7 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 		rowHeader.addEventListener('mouseleave', () => { rowHeader.removeClass('sg-edge-col', 'sg-edge-row'); });
 
 		rowHeader.addEventListener('pointerdown', (e) => {
-			if (e.button !== 0) return;
+			if (!isMainPress(e, Platform.isMacOS)) return;
 			const rect = rowHeader.getBoundingClientRect();
 			const edge = this.edgeFor(e.pointerType);
 			if (e.clientX >= rect.right - edge) {
@@ -2983,9 +2956,6 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 			window.cancelAnimationFrame(rafId);
 			rowHeader.classList.remove('sg-row-header--resizing');
 			doc.body.removeClass('sg-body-grabbing', 'sg-body-col-resize', 'sg-body-row-resize');
-			doc.removeEventListener('pointermove',   onMove);
-			doc.removeEventListener('pointerup',     onUp);
-			doc.removeEventListener('pointercancel', onSystemCancel);
 		};
 
 		const onCancel = (swallowClick = true) => {
@@ -3027,9 +2997,7 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 			this.scheduleSave();
 		};
 
-		doc.addEventListener('pointermove',   onMove);
-		doc.addEventListener('pointerup',     onUp);
-		doc.addEventListener('pointercancel', onSystemCancel);
+		startPointerDrag(doc, e.pointerType, { move: onMove, up: onUp, cancel: onSystemCancel });
 	}
 
 	/** Bottom-edge drag on a row header — resizes that row's height. */
@@ -3058,9 +3026,6 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 			window.cancelAnimationFrame(rafId);
 			rowHeader.classList.remove('sg-row-header--resizing');
 			doc.body.removeClass('sg-body-grabbing', 'sg-body-col-resize', 'sg-body-row-resize');
-			doc.removeEventListener('pointermove',   onMove);
-			doc.removeEventListener('pointerup',     onUp);
-			doc.removeEventListener('pointercancel', onSystemCancel);
 		};
 
 		const onCancel = (swallowClick = true) => {
@@ -3111,9 +3076,7 @@ export class StorygridView extends ItemView implements GridMoveTarget {
 			this.renderGridOnly();
 		};
 
-		doc.addEventListener('pointermove',   onMove);
-		doc.addEventListener('pointerup',     onUp);
-		doc.addEventListener('pointercancel', onSystemCancel);
+		startPointerDrag(doc, e.pointerType, { move: onMove, up: onUp, cancel: onSystemCancel });
 	}
 
 	// ─── Grid Mutations ───────────────────────────────────────────────────────

@@ -28400,6 +28400,11 @@ body.theme-dark .sg-outline-root button.sg-todo-link-chip.sg-todo-link-chip:not(
 .notice .sg-gather-notice-line ~ button.sg-setup-notice-open {
 	margin: 8px 0 0;
 }
+/* Two choices in one message: a clear gap between them. */
+.notice button.sg-setup-notice-open + button.sg-setup-notice-open {
+	margin-inline-start: 20px;
+}
+
 .sg-gather-notice-line + .sg-gather-notice-line {
 	margin-top: 6px;
 }
